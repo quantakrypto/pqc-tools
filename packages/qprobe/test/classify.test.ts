@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classifyTls, classifySsh } from "../src/classify.js";
+import { isEndpointProbeComplete, type EndpointReport } from "../src/index.js";
 import type { Target } from "../src/target.js";
 
 const T: Target = { host: "example.com", port: 443 };
@@ -55,4 +56,35 @@ test("SSH: classical-only KEX flagged; PQC-offering endpoint clean", () => {
     },
   });
   assert.equal(pq.length, 0);
+});
+
+test("failed primary probes are incomplete, not clean readiness evidence", () => {
+  const tlsFailure: EndpointReport = {
+    target: T,
+    mode: "tls",
+    tls: { error: "connection closed" },
+    hybrid: { hybridSelected: false, error: "connection closed" },
+    positives: [],
+    findings: [],
+  };
+  assert.equal(isEndpointProbeComplete(tlsFailure), false);
+
+  const tlsWithInconclusiveHybrid: EndpointReport = {
+    target: T,
+    mode: "tls",
+    tls: { protocol: "TLSv1.3", kexGroup: "X25519" },
+    hybrid: { hybridSelected: false, error: "timeout" },
+    positives: [],
+    findings: [],
+  };
+  assert.equal(isEndpointProbeComplete(tlsWithInconclusiveHybrid), true);
+
+  const sshFailure: EndpointReport = {
+    target: { host: "example.com", port: 22 },
+    mode: "ssh",
+    ssh: { pqKexOffered: false, error: "timeout" },
+    positives: [],
+    findings: [],
+  };
+  assert.equal(isEndpointProbeComplete(sshFailure), false);
 });
