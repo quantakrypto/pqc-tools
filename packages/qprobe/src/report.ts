@@ -52,7 +52,10 @@ export function toJsonReport(
   // Core's structured JSON (findings + inventory), augmented with the per-endpoint
   // probe detail qProbe uniquely carries (negotiated params, hybrid result).
   const base = toJson(toScanResult(run, startedAt, finishedAt));
-  if (!run.complete) {
+  const probeComplete = run.reports.every((r) =>
+    r.mode === "ssh" ? Boolean(r.ssh && !r.ssh.error) : Boolean(r.tls && !r.tls.error),
+  );
+  if (!probeComplete) {
     const inventory = base.inventory;
     if (inventory && typeof inventory === "object") {
       base.inventory = {
@@ -64,7 +67,7 @@ export function toJsonReport(
   }
   return {
     ...base,
-    probeComplete: run.complete,
+    probeComplete,
     endpoints: run.reports.map((r) => ({
       target: `${r.target.host}:${r.target.port}`,
       mode: r.mode,
