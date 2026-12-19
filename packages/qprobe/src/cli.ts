@@ -14,6 +14,11 @@ import { VERSION } from "./version.js";
 
 const EXIT = { OK: 0, FINDINGS: 1, ERROR: 2 } as const;
 
+function primaryProbeComplete(r: EndpointReport): boolean {
+  if (r.mode === "ssh") return Boolean(r.ssh && !r.ssh.error);
+  return Boolean(r.tls && !r.tls.error);
+}
+
 function endpointLine(r: EndpointReport): string {
   const t = `${r.target.host}:${r.target.port}`;
   const lines: string[] = [`\n${t}  [${r.mode}]`];
@@ -46,7 +51,8 @@ function formatHuman(result: RunResult): string {
   const out: string[] = [`qProbe — live post-quantum readiness · qprobe v${VERSION}`];
   for (const r of result.reports) out.push(endpointLine(r));
   const f = result.findings;
-  const readiness = result.complete
+  const complete = result.reports.every(primaryProbeComplete);
+  const readiness = complete
     ? `${result.inventory.readinessScore}/100`
     : "unavailable (incomplete probe)";
   out.push(
@@ -128,7 +134,7 @@ async function main(): Promise<number> {
       process.stdout.write(formatHuman(result));
   }
 
-  if (!result.complete) return EXIT.ERROR;
+  if (!result.reports.every(primaryProbeComplete)) return EXIT.ERROR;
   return result.findings.length > 0 ? EXIT.FINDINGS : EXIT.OK;
 }
 
