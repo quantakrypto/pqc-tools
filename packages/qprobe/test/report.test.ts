@@ -53,3 +53,27 @@ test("qprobe JSON report carries the shared inventory + per-endpoint detail", ()
   assert.equal(typeof json.inventory?.readinessScore, "number");
   assert.equal(json.endpoints?.length, 1);
 });
+
+test("failed primary probe marks JSON readiness unknown instead of 100", () => {
+  const run: RunResult = {
+    reports: [
+      {
+        target,
+        mode: "tls",
+        tls: { error: "connection closed" },
+        hybrid: { hybridSelected: false, error: "connection closed" },
+        positives: [],
+        findings: [],
+      },
+    ],
+    findings: [],
+    inventory: buildInventory([]),
+  };
+  const json = toJsonReport(run, T0, T1) as {
+    probeComplete?: boolean;
+    inventory?: { readinessScore?: number | null; readinessStatus?: string };
+  };
+  assert.equal(json.probeComplete, false);
+  assert.equal(json.inventory?.readinessScore, null);
+  assert.equal(json.inventory?.readinessStatus, "unknown");
+});
