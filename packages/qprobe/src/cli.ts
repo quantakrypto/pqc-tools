@@ -46,10 +46,11 @@ function formatHuman(result: RunResult): string {
   const out: string[] = [`qProbe — live post-quantum readiness · qprobe v${VERSION}`];
   for (const r of result.reports) out.push(endpointLine(r));
   const f = result.findings;
+  const readiness = result.complete
+    ? `${result.inventory.readinessScore}/100`
+    : "unavailable (incomplete probe)";
   out.push(
-    `\n${f.length} finding${f.length === 1 ? "" : "s"} · ${result.inventory.hndlCount} HNDL-exposed · readiness ${
-      result.inventory.readinessScore
-    }/100`,
+    `\n${f.length} finding${f.length === 1 ? "" : "s"} · ${result.inventory.hndlCount} HNDL-exposed · readiness ${readiness}`,
   );
   return out.join("\n") + "\n";
 }
@@ -127,6 +128,7 @@ async function main(): Promise<number> {
       process.stdout.write(formatHuman(result));
   }
 
+  if (!result.complete) return EXIT.ERROR;
   return result.findings.length > 0 ? EXIT.FINDINGS : EXIT.OK;
 }
 
