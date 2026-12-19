@@ -63,17 +63,6 @@ export interface EndpointReport {
 }
 
 /**
- * Whether the endpoint's primary protocol probe completed. A failed TLS/SSH
- * connection is an unknown result, not evidence of 100% post-quantum readiness.
- * The optional hybrid probe may be inconclusive while the primary TLS probe is
- * still usable, so only the primary result controls completeness here.
- */
-export function isEndpointProbeComplete(report: EndpointReport): boolean {
-  if (report.mode === "ssh") return Boolean(report.ssh && !report.ssh.error);
-  return Boolean(report.tls && !report.tls.error);
-}
-
-/**
  * Choose a probe mode for "auto" from the well-known port: SSH on 22, SMTP
  * STARTTLS on 25/587, IMAP on 143, POP3 on 110, PostgreSQL on 5432, TLS otherwise
  * (which covers direct-TLS services like HTTPS 443, IMAPS 993, and DoT 853).
@@ -141,8 +130,6 @@ export interface RunResult {
   reports: EndpointReport[];
   findings: Finding[];
   inventory: CryptoInventory;
-  /** False when any endpoint's primary protocol probe failed or returned no result. */
-  complete: boolean;
 }
 
 const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -166,6 +153,5 @@ export async function runProbe(opts: RunOptions): Promise<RunResult> {
     );
   }
   const findings = reports.flatMap((r) => r.findings);
-  const complete = reports.every(isEndpointProbeComplete);
-  return { reports, findings, inventory: buildInventory(findings), complete };
+  return { reports, findings, inventory: buildInventory(findings) };
 }
