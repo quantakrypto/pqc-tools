@@ -391,6 +391,28 @@ export interface ScanScope {
   auditIncomplete: boolean;
 }
 
+/** Counts refer to entries encountered, never inferred contents of pruned directories. */
+export interface ScanSkips {
+  unreadable: number;
+  oversized: number;
+  generated: number;
+  binary: number;
+  excluded: number;
+  ignoredDirectories: number;
+  symlinks: number;
+}
+
+/** Coverage of the selected scope before baseline or display filters. */
+export interface ScanCoverage {
+  status: "complete" | "partial" | "empty";
+  filesScanned: number;
+  sourceEnabled: boolean;
+  sourceFiles: number;
+  skipped: ScanSkips;
+  byConfidence: Record<Confidence, number>;
+  auditDiagnostics: number;
+}
+
 /** The full result of a scan. */
 export interface ScanResult<Score extends number | null = number> {
   scope?: ScanScope;
@@ -403,6 +425,7 @@ export interface ScanResult<Score extends number | null = number> {
    * Optional for backward compatibility with hand-built results.
    */
   diagnostics?: ScanDiagnostics;
+  coverage?: ScanCoverage;
   /**
    * Of `filesScanned`, how many were in a source language the scanner can actually
    * analyze for inline crypto (the 13 packs: JS/TS, Python, Go, Java/Kotlin/Scala,

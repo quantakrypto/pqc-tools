@@ -745,3 +745,30 @@ test("compare-with reports historical changes separately from gates and rejects 
   env["INPUT_COMPARE-WITH"] = "bad.json";
   await assert.rejects(() => run(env), /Invalid JSON in compare-with/);
 });
+
+test("coverage gate is opt-in and empty summaries make no readiness claim", () => {
+  assert.equal(readInputs({}).requireCoverage, false);
+  assert.equal(readInputs({ "INPUT_REQUIRE-COVERAGE": "true" }).requireCoverage, true);
+  const result = makeResult([], 100);
+  result.coverage = {
+    status: "empty",
+    filesScanned: 0,
+    sourceFiles: 0,
+    sourceEnabled: true,
+    auditDiagnostics: 0,
+    byConfidence: { high: 0, medium: 0, low: 0 },
+    skipped: {
+      generated: 0,
+      binary: 0,
+      excluded: 0,
+      ignoredDirectories: 0,
+      unreadable: 0,
+      oversized: 0,
+      symlinks: 0,
+    },
+  };
+  const summary = buildSummary(result, [], "high");
+  assert.match(summary, /unavailable/);
+  assert.doesNotMatch(buildPlanComment(result), /100\/100|Nothing to migrate|✅/);
+  assert.doesNotMatch(summary, /100\/100|✅/);
+});

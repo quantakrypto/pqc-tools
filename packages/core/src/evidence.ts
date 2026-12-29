@@ -47,6 +47,7 @@ export interface ReadinessReport {
   };
   tool: { name: "qScan"; version: string };
   inventory: ScanResult["inventory"];
+  coverage?: ScanResult["coverage"];
   findings: EvidenceFinding[];
   /** §4 policy verdicts, present only when a crypto policy was supplied. */
   policyMapping?: PolicyMapping;
@@ -153,6 +154,7 @@ export function buildReadinessReport(
       scannedRoot: result.root,
     },
     tool: { name: "qScan", version: VERSION },
+    ...(result.coverage ? { coverage: result.coverage } : {}),
     inventory: {
       ...result.inventory,
       ...(result.inventory.assets ? { assets: reportAssets(result.inventory.assets) } : {}),
@@ -214,6 +216,7 @@ export function verifyReadinessReport(report: ReadinessReport): VerifyReadinessR
       scannedRoot: report.subject.scannedRoot,
     },
     tool: { name: report.tool.name, version: report.tool.version },
+    ...(report.coverage ? { coverage: report.coverage } : {}),
     inventory: report.inventory,
     findings: report.findings,
     ...(report.policyMapping ? { policyMapping: report.policyMapping } : {}),

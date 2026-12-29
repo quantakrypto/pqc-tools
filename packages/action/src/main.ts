@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 
 import {
   applyBaseline,
+  describeCoverage,
   assertKnownMandates,
   evaluateMandates,
   fingerprintFinding,
@@ -88,6 +89,7 @@ interface ActionInputs {
   include: string[];
   severityThreshold: Severity;
   failOnFindings: boolean;
+  requireCoverage?: boolean;
   format: "sarif" | "json";
   output: string;
   baseline?: string;
@@ -165,6 +167,7 @@ export function readInputs(env: NodeJS.ProcessEnv = process.env): ActionInputs {
     ignore: splitPatterns(getInput("ignore", env)),
     include: splitPatterns(getInput("include", env)),
     severityThreshold,
+    requireCoverage: getBooleanInput("require-coverage", false, env),
     failOnFindings: getBooleanInput("fail-on-findings", true, env),
     format,
     output: getInput("output", env) || DEFAULT_OUTPUT,
@@ -251,13 +254,22 @@ export function buildSummary(
   const lines: string[] = [];
   lines.push("## quantakrypto — Quantum Readiness Scan");
   lines.push("");
-  lines.push(`**Readiness score:** ${score}/100`);
+  lines.push(
+    result.coverage?.status === "empty"
+      ? "**Readiness score:** unavailable (empty scan)"
+      : `**Readiness score:** ${score}/100`,
+  );
+  if (result.coverage) lines.push(describeCoverage(result.coverage));
   lines.push(
     `**New findings:** ${newFindings.length} (${blocking.length} at or above \`${threshold}\`)`,
   );
   lines.push("");
   if (blocking.length === 0) {
-    lines.push("No new quantum-vulnerable cryptography at or above the threshold. ✅");
+    lines.push(
+      result.coverage && result.coverage.status !== "complete"
+        ? "Coverage is incomplete. Review the skipped inputs before accepting this result."
+        : "No new quantum-vulnerable cryptography at or above the threshold. ✅",
+    );
     if (mandateEval) {
       lines.push("");
       lines.push(buildMandateSection(mandateEval));
@@ -428,12 +440,19 @@ export function describeMandateFailure(
 export function buildPlanComment(result: ScanResult): string {
   const findings = result.findings;
   const lines: string[] = ["## quantakrypto — PQC Migration Plan", ""];
+  if (result.coverage) lines.push(describeCoverage(result.coverage), "");
   lines.push(
-    `**Readiness score:** ${result.inventory.readinessScore}/100 · **HNDL-exposed findings:** ${result.inventory.hndlCount}`,
+    result.coverage?.status === "empty"
+      ? "**Readiness score:** unavailable (empty scan)"
+      : `**Readiness score:** ${result.inventory.readinessScore}/100 · **HNDL-exposed findings:** ${result.inventory.hndlCount}`,
   );
   lines.push("");
   if (findings.length === 0) {
-    lines.push("No quantum-vulnerable cryptography detected. Nothing to migrate. ✅");
+    lines.push(
+      result.coverage && result.coverage.status !== "complete"
+        ? "Coverage is incomplete. Review skipped inputs before planning migration."
+        : "No quantum-vulnerable cryptography detected. Nothing to migrate. ✅",
+    );
     lines.push("");
     lines.push(
       "<sub>Deterministic, model-free plan from [quantakrypto](https://quantakrypto.com/tools).</sub>",
@@ -770,7 +789,12 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // stop. It never writes a report, sets outputs, or fails the build.
   if (inputs.mode === "comment-plan") {
     const { result: planResult } = await runQscan({ path: scanRoot });
-    setOutput("readiness-score", String(planResult.inventory.readinessScore), env);
+    setOutput("coverage-status", planResult.coverage?.status ?? "unknown", env);
+    setOutput(
+      "readiness-score",
+      planResult.coverage?.status === "empty" ? "" : String(planResult.inventory.readinessScore),
+      env,
+    );
     // Always render the plan on the run's summary page (no token needed).
     appendStepSummary(buildPlanComment(planResult), env);
     if (inputs.githubToken) {
@@ -871,7 +895,12 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
 
   // Outputs.
   setOutput("findings-count", String(blocking.length), env);
-  setOutput("readiness-score", String(result.inventory.readinessScore), env);
+  setOutput("coverage-status", result.coverage?.status ?? "unknown", env);
+  setOutput(
+    "readiness-score",
+    result.coverage?.status === "empty" ? "" : String(result.inventory.readinessScore),
+    env,
+  );
   setOutput("sarif-file", inputs.output, env);
 
   // Job summary: render the same Markdown table on the run's summary page. This
@@ -893,7 +922,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   }
 
   info(
-    `quantakrypto: ${newFindings.length} new finding(s), ${blocking.length} at/above "${inputs.severityThreshold}"; readiness ${result.inventory.readinessScore}/100.`,
+    `quantakrypto: ${newFindings.length} new finding(s), ${blocking.length} at/above "${inputs.severityThreshold}"; readiness ${result.coverage?.status === "empty" ? "unavailable" : result.inventory.readinessScore + "/100"}.`,
   );
   if (mandateEval) {
     info(
@@ -925,7 +954,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
       // only what is wrong with it.
       scoredResult(
         "qScan",
-        result.inventory.readinessScore,
+        result.coverage?.status === "empty" ? null : result.inventory.readinessScore,
         result.findings,
         result.inventory.assets,
       ),
@@ -940,8 +969,11 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const mandateFailed = mandateEval !== undefined && mandateGateFails(mandateEval, gateOpts);
   const severityFailed = shouldFail(blocking.length, inputs.failOnFindings);
 
-  if (severityFailed || mandateFailed) {
+  const coverageFailed = inputs.requireCoverage && result.coverage?.status !== "complete";
+  if (severityFailed || mandateFailed || coverageFailed) {
     const reasons: string[] = [];
+    if (coverageFailed)
+      reasons.push(`required scan coverage is ${result.coverage?.status ?? "unknown"}`);
     if (severityFailed) {
       reasons.push(
         `${blocking.length} quantum-vulnerable finding(s) at or above "${inputs.severityThreshold}"`,

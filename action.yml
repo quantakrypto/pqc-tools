@@ -80,6 +80,10 @@ inputs:
       or info. Findings strictly below this level never fail the build.
     required: false
     default: "high"
+  require-coverage:
+    description: "Fail a scan with empty or partial coverage, independently of the severity gate."
+    required: false
+    default: "false"
   fail-on-findings:
     description: >-
       When "true", exit non-zero if any finding at or above the
@@ -161,8 +165,10 @@ outputs:
     description: "Number of findings at or above the severity threshold (after baseline)."
   sarif-file:
     description: "Path of the report file that was written."
+  coverage-status:
+    description: "Coverage of the requested scan scope (complete, partial or empty)."
   readiness-score:
-    description: "Post-quantum readiness score from 0 (worst) to 100 (no classical asymmetric crypto found)."
+    description: "Post-quantum readiness score from 0 (worst) to 100 (no classical asymmetric crypto found). Empty for an empty scan."
 
 runs:
   using: "node24"

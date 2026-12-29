@@ -4,7 +4,8 @@
  * list, user-supplied exclude patterns, a max file size, and a binary-extension
  * filter. The root may be a directory or a single file.
  */
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
+import type { ScanSkips } from "./types.js";
 import type { Dirent } from "node:fs";
 import * as path from "node:path";
 
@@ -320,7 +321,7 @@ export async function* walkFiles(root: string, options: WalkOptions = {}): Async
 export async function* walkFilesSized(
   root: string,
   options: WalkOptions & { files?: string[] } = {},
-  onUnreadable?: () => void,
+  onSkip?: (reason: keyof ScanSkips) => void,
 ): AsyncGenerator<WalkedFile> {
   const ctx: WalkContext = {
     include: options.include ?? [],
@@ -328,6 +329,7 @@ export async function* walkFilesSized(
     maxFileSize: options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE,
     ignores: options.noDefaultIgnores ? [] : DEFAULT_IGNORES,
     scanMinified: options.scanMinified === true,
+    onSkip,
   };
 
   const rootStat = await stat(root);
@@ -338,7 +340,7 @@ export async function* walkFilesSized(
     if (
       (!options.files || options.files.some((file) => toPosix(file) === name)) &&
       eligiblePath(name, ctx) &&
-      passesSizeLimit(name, rootStat.size, ctx.maxFileSize)
+      withinLimit(name, rootStat.size, ctx)
     ) {
       yield { rel: name, size: rootStat.size };
     }
@@ -350,8 +352,12 @@ export async function* walkFilesSized(
   // for paths that disappeared since Git listed them.
   if (options.files) {
     for (const rel of [...new Set(options.files.map(toPosix))].sort()) {
+      if (path.isAbsolute(rel) || rel.split("/").includes("..")) {
+        onSkip?.("excluded");
+        continue;
+      }
       if (!eligiblePath(rel, ctx)) continue;
-      const file = await sizeFile(path.join(root, rel), rel, ctx.maxFileSize, onUnreadable);
+      const file = await sizeFile(path.join(root, rel), rel, ctx);
       if (file) yield file;
     }
     return;
@@ -366,27 +372,45 @@ interface WalkContext {
   maxFileSize: number;
   ignores: readonly string[];
   scanMinified: boolean;
+  onSkip?: (reason: keyof ScanSkips) => void;
 }
 
 /** Manifest names like yarn.lock and generated .min.js override the binary heuristic. */
 function eligiblePath(rel: string, ctx: WalkContext): boolean {
-  if (isExcluded(rel, ctx.exclude) || !isIncluded(rel, ctx.include)) return false;
+  if (isExcluded(rel, ctx.exclude) || !isIncluded(rel, ctx.include)) {
+    ctx.onSkip?.("excluded");
+    return false;
+  }
   if (isManifestFile(rel)) return true;
-  if (isGeneratedPath(rel)) return ctx.scanMinified;
-  return !isBinaryPath(rel);
+  if (isGeneratedPath(rel)) {
+    if (!ctx.scanMinified) ctx.onSkip?.("generated");
+    return ctx.scanMinified;
+  }
+  if (!isBinaryPath(rel)) return true;
+  ctx.onSkip?.("binary");
+  return false;
+}
+
+function withinLimit(rel: string, size: number, ctx: WalkContext): boolean {
+  if (passesSizeLimit(rel, size, ctx.maxFileSize)) return true;
+  ctx.onSkip?.("oversized");
+  return false;
 }
 
 async function sizeFile(
   abs: string,
   rel: string,
-  maxFileSize: number,
-  onUnreadable?: () => void,
+  ctx: WalkContext,
 ): Promise<WalkedFile | undefined> {
   try {
-    const { size } = await stat(abs);
-    if (passesSizeLimit(rel, size, maxFileSize)) return { rel, size };
+    const info = await lstat(abs);
+    if (!info.isFile()) {
+      ctx.onSkip?.(info.isSymbolicLink() ? "symlinks" : "excluded");
+      return undefined;
+    }
+    if (withinLimit(rel, info.size, ctx)) return { rel, size: info.size };
   } catch {
-    onUnreadable?.();
+    ctx.onSkip?.("unreadable");
   }
   return undefined;
 }
@@ -422,7 +446,7 @@ async function* walkDir(
   try {
     entries = await readdir(absDir, { withFileTypes: true });
   } catch {
-    // Unreadable directory (permissions, transient races) — skip silently.
+    ctx.onSkip?.("unreadable");
     return;
   }
 
@@ -434,19 +458,25 @@ async function* walkDir(
     const abs = path.join(absDir, entry.name);
 
     if (entry.isSymbolicLink()) {
-      // Don't follow symlinks: avoids cycles and escaping the root.
+      ctx.onSkip?.("symlinks");
       continue;
     }
 
     if (entry.isDirectory()) {
-      if (ctx.ignores.includes(entry.name)) continue;
-      if (isExcluded(rel, ctx.exclude)) continue;
+      if (ctx.ignores.includes(entry.name)) {
+        ctx.onSkip?.("ignoredDirectories");
+        continue;
+      }
+      if (isExcluded(rel, ctx.exclude)) {
+        ctx.onSkip?.("excluded");
+        continue;
+      }
       yield* walkDir(abs, rel, ctx);
       continue;
     }
 
     if (!entry.isFile() || !eligiblePath(rel, ctx)) continue;
-    const file = await sizeFile(abs, rel, ctx.maxFileSize);
+    const file = await sizeFile(abs, rel, ctx);
     if (file) yield file;
   }
 }

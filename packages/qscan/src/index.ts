@@ -17,6 +17,7 @@ import process from "node:process";
 import {
   buildCryptoAgilityManifest,
   buildInventory,
+  findingConfidenceCounts,
   buildReadinessReport,
   changedFiles,
   checkProvenance,
@@ -256,6 +257,21 @@ export async function runQscan(
       result.inventory = buildInventory(result.findings, independent);
     }
     auditDiagnostics = [...advisories.diagnostics, ...provenance.diagnostics];
+    if (result.coverage) {
+      const coverage = result.coverage;
+      result.coverage = {
+        ...coverage,
+        auditDiagnostics: auditDiagnostics.length,
+        byConfidence: findingConfidenceCounts(result.findings),
+        status:
+          auditDiagnostics.length && coverage.status === "complete" ? "partial" : coverage.status,
+      };
+    }
+  }
+
+  const incomplete = options.requireCoverage && result.coverage?.status !== "complete";
+  if (incomplete && options.writeBaseline) {
+    throw new Error("Refusing to write a baseline without complete scan coverage.");
   }
 
   if (result.scope) {
@@ -304,9 +320,10 @@ export async function runQscan(
 
   // Exit code is computed from RAW severities, BEFORE triage runs, so the
   // (optional) LLM triage pass can never make a failing scan pass CI.
-  let exitCode = result.findings.some((f) => meetsThreshold(f.severity, options.severityThreshold))
-    ? EXIT.FINDINGS
-    : EXIT.OK;
+  let exitCode =
+    incomplete || result.findings.some((f) => meetsThreshold(f.severity, options.severityThreshold))
+      ? EXIT.FINDINGS
+      : EXIT.OK;
 
   // --mandate: policy-as-code compliance gate. Deadline-aware — reports every
   // mandate-prohibited finding with its named clause + deadline, but fails the build
@@ -515,6 +532,8 @@ export async function runHndlInit(
   const options: QscanOptions = { ...defaultOptions(), ...opts };
   const scanFn: ScanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
   const result = await scanFn(toScanOptions(options));
+  if (options.requireCoverage && result.coverage?.status !== "complete")
+    throw new Error("Requested operation requires complete scan coverage.");
 
   const content = scaffoldHndlYaml(result.findings);
   const target = resolveHndlTarget(options.path);
@@ -571,6 +590,8 @@ export async function runCryptoAgilityEmit(
   const options: QscanOptions = { ...defaultOptions(), ...opts };
   const scanFn: ScanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
   const result = await scanFn(toScanOptions(options));
+  if (options.requireCoverage && result.coverage?.status !== "complete")
+    throw new Error("Requested operation requires complete scan coverage.");
 
   let policy: CryptoPolicy | undefined;
   if (options.policy) {

@@ -245,6 +245,11 @@ export async function main(argv: readonly string[]): Promise<number> {
     return EXIT.ERROR;
   }
 
+  if (!options.quiet && options.requireCoverage && run.result.coverage?.status !== "complete") {
+    process.stderr.write(
+      `qscan: required coverage is ${run.result.coverage?.status ?? "unknown"}\n`,
+    );
+  }
   if (!options.quiet && run.auditDiagnostics) {
     for (const d of run.auditDiagnostics) {
       process.stderr.write(`qscan: audit: ${d}\n`);

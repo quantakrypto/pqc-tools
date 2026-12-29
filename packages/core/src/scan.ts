@@ -9,6 +9,8 @@
  * detector set comes from {@link defaultRegistry} unless overridden via
  * `options.detectors`.
  */
+import { emptySkips, scanCoverage } from "./coverage.js";
+import type { ScanSkips } from "./types.js";
 import { readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 
@@ -122,7 +124,7 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
 /** Internal serial path. A parallel fallback reuses the already filtered, sized file list. */
 export async function scanWithFiles(
   options: ScanOptions,
-  enumerated?: { files: readonly WalkedFile[]; unreadable: number },
+  enumerated?: { files: readonly WalkedFile[]; skipped: ScanSkips },
 ): Promise<ScanResult> {
   const startedAt = new Date();
 
@@ -146,7 +148,7 @@ export async function scanWithFiles(
   let filesScanned = 0;
   let analyzedFiles = 0;
   let bytesScanned = 0;
-  let unreadable = enumerated?.unreadable ?? 0;
+  const skipped = enumerated ? { ...enumerated.skipped } : emptySkips();
   let skippedMinified = 0;
 
   // Optional content-hash scan cache: unchanged files reuse prior findings.
@@ -169,8 +171,8 @@ export async function scanWithFiles(
 
   const files =
     enumerated?.files ??
-    walkFilesSized(options.root, options, () => {
-      unreadable += 1;
+    walkFilesSized(options.root, options, (reason) => {
+      skipped[reason]++;
     });
 
   for await (const { rel: reportedPath } of files) {
@@ -193,7 +195,7 @@ export async function scanWithFiles(
     try {
       content = await readFile(absPath, keystore ? "latin1" : "utf8");
     } catch {
-      unreadable += 1; // permissions / vanished / decode failure — tracked, not silent.
+      skipped.unreadable += 1; // permissions / vanished / decode failure — tracked, not silent.
       continue;
     }
 
@@ -252,7 +254,14 @@ export async function scanWithFiles(
     findings,
     filesScanned,
     analyzedFiles,
-    diagnostics: { unreadable, skippedMinified },
+    diagnostics: { unreadable: skipped.unreadable, skippedMinified },
+    coverage: scanCoverage(
+      filesScanned,
+      analyzedFiles,
+      scopes,
+      { ...skipped, generated: skipped.generated + skippedMinified },
+      findings,
+    ),
     inventory,
     startedAt: startedAt.toISOString(),
     finishedAt: finishedAt.toISOString(),

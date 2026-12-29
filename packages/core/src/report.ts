@@ -273,6 +273,7 @@ export function toSarif(result: ScanResult<number | null>, opts?: ReportOptions)
   // evaluation, whichever were supplied. Both are additive metadata for SARIF
   // consumers (our platform ingest, CI) and never affect result identity.
   const runProperties: Record<string, unknown> = {};
+  if (result.coverage) runProperties.coverage = result.coverage;
   if (opts?.hndl) runProperties.hndl = hndlSummaryBlock(opts.hndl);
   if (opts?.mandate) runProperties.mandate = opts.mandate;
 
@@ -327,6 +328,7 @@ export function toJson(
     finishedAt: result.finishedAt,
     filesScanned: result.filesScanned,
     ...(result.scope ? { scope: result.scope } : {}),
+    ...(result.coverage ? { coverage: result.coverage } : {}),
     ...(result.analyzedFiles !== undefined ? { analyzedFiles: result.analyzedFiles } : {}),
     ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
     inventory: {

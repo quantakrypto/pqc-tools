@@ -8,6 +8,7 @@
  * to the original stub file.
  */
 export * from "./types.js";
+export { describeCoverage, findingConfidenceCounts } from "./coverage.js";
 
 // Tool version, surfaced in reports. Keep in sync with package.json.
 export { VERSION } from "./version.js";

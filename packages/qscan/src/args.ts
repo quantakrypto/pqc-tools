@@ -80,6 +80,8 @@ export interface QscanOptions {
   failNow: boolean;
   /** Scan minified/generated/bundled files instead of skipping them. */
   scanMinified: boolean;
+  /** Require complete coverage of the requested scan scope. */
+  requireCoverage?: boolean;
   /**
    * Incremental mode: scan only the files git reports as changed
    * (`--changed`), optionally relative to {@link since}.
@@ -599,6 +601,10 @@ function parseRunArgs(argv: readonly string[], agility?: "emit" | "verify"): Par
         rejectInlineValue();
         options.noDefaultIgnores = true;
         explicit.add("noDefaultIgnores");
+        break;
+      case "--require-coverage":
+        rejectInlineValue();
+        options.requireCoverage = true;
         break;
       case "--scan-minified":
         rejectInlineValue();

@@ -15,6 +15,7 @@ import {
   AbortError,
   BudgetExceededError,
   buildInventory,
+  describeCoverage,
   buildRemediateRequest,
   buildTriageRequest,
   compareFindings,
@@ -165,6 +166,7 @@ function summarizeScan(result: ScanResult): string {
   lines.push(`Files scanned: ${result.filesScanned}`);
   lines.push(`Findings: ${result.findings.length}`);
   lines.push(`Readiness score: ${inv.readinessScore}/100`);
+  if (result.coverage) lines.push(describeCoverage(result.coverage));
   if (result.analyzedFiles === 0) lines.push("No analyzable source files were scanned.");
   lines.push(`Harvest-now-decrypt-later exposure: ${inv.hndlCount} finding(s)`);
 

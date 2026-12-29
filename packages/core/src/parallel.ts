@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import type { Worker as NodeWorker } from "node:worker_threads";
 
 import type { Finding, InventoryAsset, ParallelScanOptions, ScanResult } from "./types.js";
+import { emptySkips, scanCoverage } from "./coverage.js";
 import { walkFilesSized } from "./walk.js";
 import { mergeAssets } from "./inventory-scan.js";
 import { buildInventory } from "./inventory.js";
@@ -155,13 +156,13 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
   }
 
   const files: SizedFile[] = [];
-  let unreadable = 0;
-  for await (const file of walkFilesSized(options.root, options, () => {
-    unreadable += 1;
+  const skipped = emptySkips();
+  for await (const file of walkFilesSized(options.root, options, (reason) => {
+    skipped[reason]++;
   })) {
     files.push(file);
   }
-  const fallback = () => scanWithFiles(options, { files, unreadable });
+  const fallback = () => scanWithFiles(options, { files, skipped });
 
   // Budget + cancellation parity with the serial path. The parallel path
   // enumerates upfront, so budgets are enforced against the whole file set
@@ -223,6 +224,8 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
   }
 
   const merged = mergeChunkResults(results);
+  skipped.unreadable += merged.unreadable ?? 0;
+  skipped.generated += merged.skippedMinified ?? 0;
   const inventory = buildInventory(merged.findings, merged.assets);
   const finishedAt = new Date();
 
@@ -232,8 +235,15 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
     findings: merged.findings,
     filesScanned: merged.filesScanned,
     analyzedFiles: merged.analyzedFiles,
+    coverage: scanCoverage(
+      merged.filesScanned,
+      merged.analyzedFiles,
+      toggles,
+      skipped,
+      merged.findings,
+    ),
     diagnostics: {
-      unreadable: unreadable + (merged.unreadable ?? 0),
+      unreadable: skipped.unreadable,
       skippedMinified: merged.skippedMinified ?? 0,
     },
     inventory,
