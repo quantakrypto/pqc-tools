@@ -13,7 +13,7 @@
  * small, pure functions so it can be tested without a real Actions environment.
  */
 
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, realpath, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -90,6 +90,7 @@ interface ActionInputs {
   severityThreshold: Severity;
   failOnFindings: boolean;
   requireCoverage?: boolean;
+  detectorPack?: string;
   format: "sarif" | "json";
   output: string;
   baseline?: string;
@@ -167,6 +168,7 @@ export function readInputs(env: NodeJS.ProcessEnv = process.env): ActionInputs {
     ignore: splitPatterns(getInput("ignore", env)),
     include: splitPatterns(getInput("include", env)),
     severityThreshold,
+    detectorPack: getInput("detector-pack", env),
     requireCoverage: getBooleanInput("require-coverage", false, env),
     failOnFindings: getBooleanInput("fail-on-findings", true, env),
     format,
@@ -783,12 +785,18 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (!inputs.checks.includes("scan")) return;
 
   const scanRoot = resolveInWorkspace(inputs.path, env);
+  const detectorPackFiles: string[] = [];
+  if (inputs.detectorPack) {
+    const workspace = await realpath(resolveInWorkspace(".", env));
+    const pack = await realpath(resolveInWorkspace(inputs.detectorPack, env));
+    detectorPackFiles.push(resolveInWorkspace(pack, { GITHUB_WORKSPACE: workspace }));
+  }
   info(`quantakrypto: scanning ${scanRoot} (threshold: ${inputs.severityThreshold})`);
 
   // comment-plan mode: post a deterministic migration plan as a PR comment and
   // stop. It never writes a report, sets outputs, or fails the build.
   if (inputs.mode === "comment-plan") {
-    const { result: planResult } = await runQscan({ path: scanRoot });
+    const { result: planResult } = await runQscan({ path: scanRoot, detectorPackFiles });
     setOutput("coverage-status", planResult.coverage?.status ?? "unknown", env);
     setOutput(
       "readiness-score",
@@ -819,6 +827,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // baseline ourselves below to derive the NEW findings that gate the build.
   const { result } = await runQscan({
     path: scanRoot,
+    detectorPackFiles,
     format: inputs.format,
     severityThreshold: inputs.severityThreshold,
     ...(inputs.ignore.length > 0 ? { ignore: inputs.ignore } : {}),

@@ -68,6 +68,7 @@ OPTIONS
   --include <pattern>           Restrict the scan to matching paths (repeatable)
   --max-file-size <bytes>       Skip files larger than <bytes> (default: 2 MiB)
   --no-default-ignores          Don't skip node_modules/.git/dist by default
+  --detector-pack <file>        Add a local JSON detector pack (repeatable, no code execution)
   --require-coverage            Fail on empty or partial scans, including incomplete audits
   --scan-minified               Scan minified/generated/bundled files too
   --changed                     Scan only files changed in the git work tree

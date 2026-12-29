@@ -39,6 +39,7 @@ import {
   validateCryptoAgilityManifest,
   validateCryptoAgilityManifestV2,
   parseBoundedJson,
+  parseDetectorPack,
 } from "@quantakrypto/core";
 import type {
   Baseline,
@@ -168,7 +169,7 @@ export interface RunQscanHooks {
  * Translate resolved {@link QscanOptions} into core {@link ParallelScanOptions}.
  * `files` (the incremental file list) is layered on by {@link runQscan}.
  */
-function toScanOptions(options: QscanOptions): ParallelScanOptions {
+async function toScanOptions(options: QscanOptions): Promise<ParallelScanOptions> {
   const scanOptions: ParallelScanOptions = {
     root: options.path,
     source: options.source,
@@ -177,6 +178,15 @@ function toScanOptions(options: QscanOptions): ParallelScanOptions {
     noDefaultIgnores: options.noDefaultIgnores,
     scanMinified: options.scanMinified,
   };
+  if (options.detectorPackFiles?.length) {
+    if (options.detectorPackFiles.length > 16)
+      throw new Error("At most 16 detector packs may be loaded");
+    scanOptions.detectorPacks = [];
+    for (const file of options.detectorPackFiles) {
+      const raw = await readBoundedFile(file, 256 * 1024);
+      scanOptions.detectorPacks.push(parseDetectorPack(parseBoundedJson(raw)));
+    }
+  }
   if (options.ignore.length > 0) scanOptions.exclude = options.ignore;
   if (options.include.length > 0) scanOptions.include = options.include;
   if (options.maxFileSize !== undefined) scanOptions.maxFileSize = options.maxFileSize;
@@ -224,7 +234,7 @@ export async function runQscan(
   const scanFn: ScanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
   const resolveChanged: ChangedFilesFn = hooks.changedFilesFn ?? changedFiles;
 
-  const scanOptions = toScanOptions(options);
+  const scanOptions = await toScanOptions(options);
 
   // Incremental mode: restrict the scan to git-changed files.
   if (options.changed) {
@@ -531,7 +541,7 @@ export async function runHndlInit(
 ): Promise<HndlInitResult> {
   const options: QscanOptions = { ...defaultOptions(), ...opts };
   const scanFn: ScanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
-  const result = await scanFn(toScanOptions(options));
+  const result = await scanFn(await toScanOptions(options));
   if (options.requireCoverage && result.coverage?.status !== "complete")
     throw new Error("Requested operation requires complete scan coverage.");
 
@@ -589,7 +599,7 @@ export async function runCryptoAgilityEmit(
 ): Promise<CryptoAgilityEmitResult> {
   const options: QscanOptions = { ...defaultOptions(), ...opts };
   const scanFn: ScanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
-  const result = await scanFn(toScanOptions(options));
+  const result = await scanFn(await toScanOptions(options));
   if (options.requireCoverage && result.coverage?.status !== "complete")
     throw new Error("Requested operation requires complete scan coverage.");
 

@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import type { Worker as NodeWorker } from "node:worker_threads";
 
 import type { Finding, InventoryAsset, ParallelScanOptions, ScanResult } from "./types.js";
+import { compileDetectorPacks, type DetectorPack } from "./plugins.js";
 import { emptySkips, scanCoverage } from "./coverage.js";
 import { walkFilesSized } from "./walk.js";
 import { mergeAssets } from "./inventory-scan.js";
@@ -155,6 +156,7 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
     return scan(options);
   }
 
+  if (options.detectorPacks) compileDetectorPacks(options.detectorPacks);
   const files: SizedFile[] = [];
   const skipped = emptySkips();
   for await (const file of walkFilesSized(options.root, options, (reason) => {
@@ -201,6 +203,7 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
     scanMinified: options.scanMinified === true,
     // Plain string array — structured-cloneable, so it crosses the worker boundary.
     disabledRules: options.disabledRules,
+    detectorPacks: options.detectorPacks,
   };
 
   let results: ChunkResult[];
@@ -265,6 +268,7 @@ function runPool(
     deps: boolean;
     scanMinified: boolean;
     disabledRules?: string[];
+    detectorPacks?: DetectorPack[];
   },
   chunks: ScanChunk[],
   concurrency: number,

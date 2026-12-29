@@ -8,6 +8,12 @@
  * to the original stub file.
  */
 export * from "./types.js";
+export {
+  parseDetectorPack,
+  compileDetectorPacks,
+  type DetectorPack,
+  type DetectorPackRule,
+} from "./plugins.js";
 export { describeCoverage, findingConfidenceCounts } from "./coverage.js";
 
 // Tool version, surfaced in reports. Keep in sync with package.json.

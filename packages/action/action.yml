@@ -76,6 +76,10 @@ inputs:
       or info. Findings strictly below this level never fail the build.
     required: false
     default: "high"
+  detector-pack:
+    description: "Path to a local JSON detector pack within the workspace."
+    required: false
+    default: ""
   require-coverage:
     description: "Fail a scan with empty or partial coverage, independently of the severity gate."
     required: false

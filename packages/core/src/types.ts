@@ -253,6 +253,8 @@ export interface ScanOptions {
    * registry's detectors are used.
    */
   detectors?: Detector[];
+  /** Additive, data-only custom detectors. Safe to send to scan workers. */
+  detectorPacks?: import("./plugins.js").DetectorPack[];
   /**
    * Rule ids to suppress. Any finding whose `ruleId` is listed here is dropped
    * after detection. Serializable (a plain string array), so it is honoured on

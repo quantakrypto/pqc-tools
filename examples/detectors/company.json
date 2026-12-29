@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "id": "company-wrappers",
+  "extensions": [".ts", ".js", ".custom"],
+  "scope": "source",
+  "rules": [
+    {
+      "id": "company-legacy-sign",
+      "title": "Legacy signing wrapper",
+      "message": "Review the signing provider used by this wrapper.",
+      "match": "legacySign",
+      "mode": "call",
+      "category": "signature",
+      "severity": "medium",
+      "confidence": "high",
+      "hndl": false,
+      "remediation": "Use the approved signing provider."
+    }
+  ]
+}

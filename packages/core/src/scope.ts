@@ -12,6 +12,7 @@ export function scanScope(options: ScanOptions): ScanScope {
         config: options.config !== false,
         deps: options.dependencies !== false,
       }),
+      ...(options.detectorPacks?.length ? { detectorPacks: options.detectorPacks } : {}),
       include: [...new Set(options.include)].sort(),
       exclude: [...new Set(options.exclude)].sort(),
       noDefaultIgnores: options.noDefaultIgnores === true,

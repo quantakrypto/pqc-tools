@@ -82,6 +82,8 @@ export interface QscanOptions {
   scanMinified: boolean;
   /** Require complete coverage of the requested scan scope. */
   requireCoverage?: boolean;
+  /** Explicit local detector pack paths. Never auto-discovered. */
+  detectorPackFiles?: string[];
   /**
    * Incremental mode: scan only the files git reports as changed
    * (`--changed`), optionally relative to {@link since}.
@@ -601,6 +603,9 @@ function parseRunArgs(argv: readonly string[], agility?: "emit" | "verify"): Par
         rejectInlineValue();
         options.noDefaultIgnores = true;
         explicit.add("noDefaultIgnores");
+        break;
+      case "--detector-pack":
+        (options.detectorPackFiles ??= []).push(takeValue());
         break;
       case "--require-coverage":
         rejectInlineValue();

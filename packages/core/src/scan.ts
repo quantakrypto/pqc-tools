@@ -9,6 +9,7 @@
  * detector set comes from {@link defaultRegistry} unless overridden via
  * `options.detectors`.
  */
+import { compileDetectorPacks } from "./plugins.js";
 import { emptySkips, scanCoverage } from "./coverage.js";
 import type { ScanSkips } from "./types.js";
 import { readFile, stat } from "node:fs/promises";
@@ -134,7 +135,8 @@ export async function scanWithFiles(
     config: options.config !== false,
   };
   const scanMinified = options.scanMinified === true;
-  const dets = resolveDetectors(options);
+  const custom = compileDetectorPacks(options.detectorPacks ?? [], options.detectors);
+  const dets = [...resolveDetectors(options), ...custom];
 
   // Resolve whether the root is a file so we can rebuild absolute paths to read.
   const rootStat = await stat(options.root);
@@ -153,7 +155,10 @@ export async function scanWithFiles(
 
   // Optional content-hash scan cache: unchanged files reuse prior findings.
   const cacheFile = options.cacheFile;
-  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules, scopes) : "";
+  const ruleset = cacheFile
+    ? rulesetFingerprint(dets, options.disabledRules, scopes) +
+      (custom.length ? hashContent(JSON.stringify(options.detectorPacks)) : "")
+    : "";
   const cache = cacheFile ? await loadCache(cacheFile, ruleset) : null;
   // A full scan starts with an empty next-cache so files that vanished are
   // evicted. An INCREMENTAL scan (explicit `files` list) only visits a subset,
@@ -215,7 +220,11 @@ export async function scanWithFiles(
     }
 
     filesScanned += 1;
-    if (isAnalyzableSource(reportedPath)) analyzedFiles += 1;
+    if (
+      isAnalyzableSource(reportedPath) ||
+      custom.some((d) => d.scope === "source" && d.appliesTo(reportedPath))
+    )
+      analyzedFiles += 1;
 
     // Cache: reuse prior findings when the content hash matches; otherwise scan
     // and record. `nextEntries` becomes the new cache (dropping vanished files).
