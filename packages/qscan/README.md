@@ -323,6 +323,20 @@ qremediate . --llm --mode pr     # or stage them as a draft PR
 
 **Review the diff and test the edited application before relying on a fix.** The verifier checks detector results. It cannot establish runtime compatibility. `--mode apply` writes to the working tree. Draft PRs use an isolated git worktree and require a manual merge.
 
+### Review a saved remediation plan
+
+Save proposals once when you need to apply exactly the edits you reviewed. An ordinary second `--llm` run can produce a different proposal. The following example uses an existing private directory outside the project.
+
+```sh
+qremediate . --save-plan ../private/fixes.json
+qremediate . --review-plan ../private/fixes.json
+qremediate . --apply-plan ../private/fixes.json --approve-plan "$REVIEWED_SHA256"
+```
+
+Review the diff and copy the printed SHA-256 into `REVIEWED_SHA256` separately. Add `--llm` only when saving to request model proposals. If the plan includes any model edits, applying also requires `--apply-llm`. Review and application run locally without a provider or git. Both recheck the current findings and original bytes, the patch policy and the verifier. A stale or invalid target stops the whole plan before writes.
+
+**Keep plan files and reviews private.** The JSON includes full replacement files, which can contain secrets. Saving refuses to overwrite an existing file. A digest identifies the reviewed bytes and does not authenticate the author. Keep a backup and avoid concurrent edits. Recovery after an I/O failure is best effort.
+
 ## CI
 
 Fail the build on any high-or-worse finding, while tolerating an accepted

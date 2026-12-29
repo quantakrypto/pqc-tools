@@ -23,6 +23,15 @@ import {
 import type { Finding, Patch, ScanResult, VerifiedPatch, RejectedPatch } from "@quantakrypto/core";
 
 import type { LlmProvider } from "./args.js";
+import {
+  createPlan,
+  loadPlan,
+  planBase,
+  planOptionError,
+  readPlanSource,
+  savePlan,
+  verifyPlan,
+} from "./remediate-plan.js";
 
 const exec = promisify(execFile);
 
@@ -40,6 +49,14 @@ export interface RemediateOptions {
   maxLlm?: number;
   provider?: LlmProvider;
   model?: string;
+  /** Save the exact diff proposals to a new private file. */
+  savePlan?: string;
+  /** Recheck and display an existing plan without generating proposals. */
+  reviewPlan?: string;
+  /** Apply only these saved proposals after rechecking every input. */
+  applyPlan?: string;
+  /** SHA-256 printed during the independent review. Required for applyPlan. */
+  approvePlan?: string;
 }
 
 export interface RemediateRun {
@@ -47,6 +64,8 @@ export interface RemediateRun {
   exitCode: number;
   /** Relative paths written (apply mode) or included in the PR. */
   written: string[];
+  /** SHA-256 of the plan file bytes, independent of the working tree location. */
+  planDigest?: string;
 }
 
 /** A verified fix set ready to become a draft PR. */
@@ -186,20 +205,50 @@ export async function runRemediate(
   options: RemediateOptions,
   hooks: RemediateHooks = {},
 ): Promise<RemediateRun> {
-  const root = path.resolve(options.path);
+  // Keep the selected operation and approval fixed across asynchronous checks.
+  options = { ...options };
+  const invalid = planOptionError(options);
+  if (invalid) throw new TypeError(invalid);
+  const scanRoot = path.resolve(options.path);
+  const existing = options.applyPlan ?? options.reviewPlan;
+  const planning = !!(existing || options.savePlan);
+  if (planning && (hooks.readFile || hooks.writeFile || hooks.scanFn)) {
+    throw new TypeError(
+      "Plan verification requires local files and a fresh scan. Remove custom filesystem and scan hooks",
+    );
+  }
+  const root = planning ? await planBase(scanRoot) : scanRoot;
+  const replay = existing
+    ? await loadPlan(existing, options.approvePlan, options.applyLlm)
+    : undefined;
   const readFile = hooks.readFile ?? ((abs: string) => fsReadFile(abs, "utf8"));
   const writeFile =
     hooks.writeFile ?? ((abs: string, content: string) => fsWriteFile(abs, content, "utf8"));
   const scanFn = hooks.scanFn ?? ((r: string) => scan({ root: r }));
   const stderr = hooks.stderr ?? ((s: string) => void process.stderr.write(s));
 
-  const result = await scanFn(root);
+  const result = await scanFn(scanRoot);
   const findings = result.findings;
 
   const findingFiles = new Set(findings.map((f) => f.location.file));
   const manifestFiles = new Set(
     findings.filter((f) => isManifestFile(f.location.file)).map((f) => f.location.file),
   );
+  const policy = { findingFiles, manifestFiles };
+
+  if (replay) {
+    const { plan, planDigest } = replay;
+    const originals = await verifyPlan(root, plan, findings, policy, !!options.applyPlan);
+    const written = options.applyPlan ? plan.patches.map((p) => p.path) : [];
+    return {
+      output: options.applyPlan
+        ? "Applied reviewed plan " + planDigest + "\nWrote " + written.join(", ")
+        : planReview(plan.patches, originals, planDigest),
+      exitCode: REMEDIATE_EXIT.OK,
+      written,
+      planDigest,
+    };
+  }
 
   // Build the optional LLM patch source (codemods always run first).
   const provider: LlmProvider = options.provider ?? "anthropic";
@@ -215,12 +264,13 @@ export async function runRemediate(
         "qremediate: --llm needs an API key (QK_LLM_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY). Using codemods only.\n",
       );
     } else {
-      baseLlmSource = async (finding) => {
+      baseLlmSource = async (finding, content) => {
         const agent = await import("@quantakrypto/agent");
         const client = agent.resolveClient({ provider, model, apiKey: key });
         const proposal = await agent.proposeFix(finding, {
           client,
-          readFile: (rel) => readFile(path.resolve(root, rel)),
+          // The model and verifier must see the same original bytes.
+          readFile: async () => content,
           fingerprint: fingerprintFinding,
         });
         if (!proposal) return null;
@@ -258,7 +308,9 @@ export async function runRemediate(
     const abs = path.resolve(root, finding.location.file);
     let c = contentCache.get(abs);
     if (c === undefined) {
-      c = await readFile(abs);
+      c = options.savePlan
+        ? await readPlanSource(root, finding.location.file)
+        : await readFile(abs);
       contentCache.set(abs, c);
     }
     return c;
@@ -267,7 +319,7 @@ export async function runRemediate(
   const rem = await remediateFindings(findings, {
     readContent,
     patchSource,
-    policy: { findingFiles, manifestFiles },
+    policy,
   });
 
   const byPath = new Map<string, VerifiedPatch>();
@@ -276,9 +328,35 @@ export async function runRemediate(
 
   if (patches.length === 0) {
     return {
-      output: summarize(findings, patches, rem.rejected, options.mode, []),
+      output:
+        summarize(findings, patches, rem.rejected, options.mode, []) +
+        (options.savePlan ? "\nNo verified edits. No plan saved." : ""),
       exitCode: REMEDIATE_EXIT.OK,
       written: [],
+    };
+  }
+
+  if (options.savePlan) {
+    const plan = createPlan(root, patches, contentCache);
+    const originals = await verifyPlan(root, plan, findings, policy, false);
+    const planDigest = await savePlan(options.savePlan, plan);
+    return {
+      output:
+        summarize(
+          findings,
+          patches,
+          rem.rejected,
+          options.mode,
+          [],
+          [],
+          llmCapHit ? maxLlm : 0,
+          true,
+        ) +
+        "\nSaved a private plan containing complete replacement files. Keep it out of version control.\n\n" +
+        planReview(plan.patches, originals, planDigest),
+      exitCode: REMEDIATE_EXIT.OK,
+      written: [],
+      planDigest,
     };
   }
 
@@ -347,6 +425,25 @@ export async function runRemediate(
   };
 }
 
+function planReview(patches: Patch[], originals: Map<string, string>, digest: string): string {
+  const diffs = patches.map((p) => {
+    const diff = unifiedDiff(p.path, originals.get(p.path)!, p.newContent);
+    // Display control and text-direction characters visibly to keep untrusted
+    // proposal text from changing the appearance of the review or prompt.
+    const visible = diff.replace(/[\\\p{Cc}\p{Cf}]/gu, (c) =>
+      c === "\n" ? c : c === "\\" ? "\\\\" : "\\u{" + c.codePointAt(0)!.toString(16) + "}",
+    );
+    return p.source + " · " + p.ruleId + "\n" + visible;
+  });
+  const llm = patches.some((p) => p.source === "llm") ? " --apply-llm" : "";
+  return (
+    diffs.join("\n\n") +
+    "\n\nReview every edit. Apply these exact bytes offline with --apply-plan <file> --approve-plan " +
+    digest +
+    llm
+  );
+}
+
 function summarize(
   findings: readonly Finding[],
   patches: VerifiedPatch[],
@@ -355,6 +452,7 @@ function summarize(
   written: string[],
   heldBack: VerifiedPatch[] = [],
   llmCapMax = 0,
+  savingPlan = false,
 ): string {
   const codemodN = patches.filter((p) => p.patch.source === "codemod").length;
   const llmN = patches.length - codemodN;
@@ -369,12 +467,12 @@ function summarize(
   if (heldBack.length) {
     lines.push(
       `Held back ${heldBack.length} LLM fix(es) (shown as diffs above): crypto-verified but ` +
-        `NOT security-reviewed — read them, then re-run with --apply-llm to write them.`,
+        `NOT security-reviewed. A new run may produce different edits. Use --save-plan for exact review and offline application.`,
     );
-  } else if (mode === "diff" && patches.length) {
+  } else if (mode === "diff" && patches.length && !savingPlan) {
     lines.push(
       llmN > 0
-        ? "Review the diff above — codemod fixes are deterministic; LLM fixes need a human read. Then --mode apply (add --apply-llm for the LLM ones)."
+        ? "A new model call may produce different edits. Use --save-plan to review and apply the exact proposals offline."
         : "Review the diff above, then re-run with --mode apply to write it.",
     );
   }
@@ -404,6 +502,7 @@ export function parseRemediateArgs(
   | { kind: "version" }
   | { kind: "error"; message: string } {
   const options: RemediateOptions = { path: ".", mode: "diff", llm: false };
+  let explicitMode = false;
   let positional: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] as string;
@@ -428,12 +527,33 @@ export function parseRemediateArgs(
           return { kind: "error", message: `invalid --mode "${v ?? ""}" (expected diff|apply|pr)` };
         }
         options.mode = v;
+        explicitMode = true;
+        break;
+      }
+      case "--save-plan":
+      case "--apply-plan":
+      case "--review-plan":
+      case "--approve-plan": {
+        const key = (
+          {
+            "--save-plan": "savePlan",
+            "--apply-plan": "applyPlan",
+            "--review-plan": "reviewPlan",
+            "--approve-plan": "approvePlan",
+          } as const
+        )[flag];
+        const value = take();
+        if (!value || value.startsWith("-") || options[key] !== undefined)
+          return { kind: "error", message: flag + " needs one value" };
+        options[key] = value;
         break;
       }
       case "--llm":
+        if (inline !== undefined) return { kind: "error", message: "--llm takes no value" };
         options.llm = true;
         break;
       case "--apply-llm":
+        if (inline !== undefined) return { kind: "error", message: "--apply-llm takes no value" };
         options.applyLlm = true;
         break;
       case "--max-llm": {
@@ -458,6 +578,8 @@ export function parseRemediateArgs(
       }
       case "--llm-model":
         options.model = take();
+        if (!options.model || options.model.startsWith("-"))
+          return { kind: "error", message: "--llm-model needs a model name" };
         break;
       default:
         if (flag.startsWith("-")) return { kind: "error", message: `unknown option "${flag}"` };
@@ -467,6 +589,9 @@ export function parseRemediateArgs(
     }
   }
   if (positional !== undefined) options.path = positional;
+  if (options.applyPlan && !explicitMode) options.mode = "apply";
+  const invalid = planOptionError(options);
+  if (invalid) return { kind: "error", message: invalid };
   return { kind: "run", options };
 }
 
@@ -475,12 +600,20 @@ export const REMEDIATE_HELP = `qremediate — apply verified codemod fixes (and,
 USAGE
   qremediate [path] [--mode diff|apply|pr] [--llm] [--apply-llm] [--max-llm N]
              [--llm-provider <p>] [--llm-model <m>]
+  qremediate [path] --save-plan <file> [--llm]
+  qremediate [path] --review-plan <file>
+  qremediate [path] --apply-plan <file> --approve-plan <sha256> [--apply-llm]
 
 OPTIONS
   --mode diff    Print a unified diff of every candidate fix (default; writes nothing)
   --mode apply   Write deterministic codemod fixes into the working tree
                  (LLM fixes are held back as diffs unless --apply-llm is given)
   --mode pr      Commit fixes to a new branch and open a DRAFT PR (never merges)
+  --save-plan    Save verified proposals to a new private file in diff mode
+                 (includes complete replacement files, which may contain secrets)
+  --review-plan  Verify saved proposals offline and print the diff and digest
+  --apply-plan   Apply that plan offline only after every target passes again
+  --approve-plan SHA-256 from review, required for --apply-plan
   --llm          Also let a BYOK LLM propose fixes codemods can't (needs an API key)
   --apply-llm    In apply mode, also write LLM fixes (only after you've read them)
   --max-llm N    Cap paid LLM proposals per run (default ${DEFAULT_MAX_LLM}; spend guard)
