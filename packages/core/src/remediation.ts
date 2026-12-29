@@ -147,7 +147,7 @@ export const TIER_PARAMS: Record<SecurityTier, { kem: string; signature: string;
   "category-5": {
     kem: "ML-KEM-1024 (FIPS 203)",
     signature: "ML-DSA-87 (FIPS 204)",
-    note: "NIST Category 5 — CNSA 2.0 for national-security systems and long-lived secrets (2030/2033 milestones).",
+    note: "NIST Category 5 — CNSA 2.0 for national-security systems (2030/2031 milestones).",
   },
 };
 
@@ -173,7 +173,7 @@ export function remediationForTier(
   // at a hybrid TLS group at the 1024 level (audit: quantum #1, crypto S5).
   if (tier === "category-5") {
     const hybridNote = isConf
-      ? " If a hybrid TLS group is required, use SecP384r1MLKEM1024 (draft-ietf-tls-ecdhe-mlkem) — not X25519MLKEM768, whose ML-KEM-768 component does not meet CNSA 2.0."
+      ? " Use SecP384r1MLKEM1024 (RFC 10024) only where hybrid TLS is authorized. X25519MLKEM768 uses ML-KEM-768, below the CNSA 2.0 requirement."
       : "";
     return {
       algorithm,
@@ -249,8 +249,7 @@ export const PQC_TRANSITION_NOTE =
   "Migration urgency: NIST IR 8547 deprecates classical public-key crypto after " +
   "2030 and disallows it after 2035 — long-lived (harvest-now-decrypt-later) data " +
   "must move sooner. Standards to track: HQC (NIST's code-based backup KEM, " +
-  "selected March 2025; draft FIPS expected ~2026) as a diversity hedge against " +
-  "ML-KEM; FN-DSA / Falcon (draft FIPS 206) for compact lattice signatures; and " +
+  "selected March 2025), FN-DSA / Falcon (FIPS 206 in development) for compact lattice signatures, and " +
   "X-Wing (X25519 + ML-KEM-768) for HPKE-style hybrid encryption.";
 
 /** True when stateful HBS (SP 800-208) is a reasonable alternative for a family. */

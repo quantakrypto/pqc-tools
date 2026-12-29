@@ -10,6 +10,7 @@ import type {
   FindingCategory,
   InventoryAsset,
   Severity,
+  SourceLocation,
 } from "./types.js";
 import { mergeAssets } from "./inventory-scan.js";
 
@@ -104,6 +105,21 @@ export function readinessScore(findings: Finding[]): number {
   return Math.max(0, Math.min(100, Math.round(100 * Math.exp(-penalty / SCORE_SCALE))));
 }
 
+// An inventory no longer carries the finding's sensitive flag. Never retain
+// source text in its example locations, even for manually assembled reports.
+function coordinates({ file, line, column, endLine }: SourceLocation): SourceLocation {
+  return {
+    file,
+    line,
+    ...(column !== undefined ? { column } : {}),
+    ...(endLine !== undefined ? { endLine } : {}),
+  };
+}
+
+export function reportAssets(assets: readonly InventoryAsset[]): InventoryAsset[] {
+  return assets.map((asset) => ({ ...asset, locations: asset.locations.map(coordinates) }));
+}
+
 /** Build the full inventory (counts + HNDL + score) from a set of findings. */
 export function buildInventory(findings: Finding[], assets?: InventoryAsset[]): CryptoInventory {
   const byAlgorithm: Partial<Record<AlgorithmFamily, number>> = {};
@@ -139,7 +155,7 @@ export function buildInventory(findings: Finding[], assets?: InventoryAsset[]): 
     // The classical half comes from the findings themselves: they already carry
     // the algorithm, the file and the line, so the vulnerable side of the
     // inventory is free. `assets` supplies the half findings cannot see.
-    assets: mergeAssets([assets ?? [], assetsFromFindings(findings)]),
+    assets: mergeAssets([reportAssets(assets ?? []), assetsFromFindings(findings)]),
   };
 }
 
@@ -168,7 +184,7 @@ function assetsFromFindings(findings: readonly Finding[]): InventoryAsset[] {
           kind: kindOf[f.category] ?? "other",
           posture: "quantum-vulnerable" as const,
           count: 1,
-          locations: [f.location],
+          locations: [coordinates(f.location)],
         },
       ]),
   );

@@ -141,17 +141,37 @@ test("a conformance run that never executed is reported as failed, not as a verd
  * The guard must also hold against Sieve releases that predate the ERROR
  * verdict, which reported the same situation as overall: "FAIL".
  */
-test("counts.pass === 0 is enough, without the ERROR verdict", () => {
+test("legacy harness errors are recognized even without the ERROR verdict", () => {
   const r = conformanceResult(
     {
       param: "ml-kem-768",
       overall: "FAIL",
       counts: { pass: 0, fail: 2 },
-      categories: [{ category: "sizes", checks: [{ name: "a", status: "fail", detail: "boom" }] }],
+      categories: [
+        {
+          category: "sizes",
+          checks: [{ name: "a", status: "fail", detail: "harness error: boom" }],
+        },
+      ],
     },
     "wf.yml",
   );
   assert.equal(r.status, "failed");
+});
+
+test("all checks can fail without a harness error", () => {
+  const result = conformanceResult(
+    {
+      overall: "FAIL",
+      counts: { pass: 0, fail: 1 },
+      categories: [
+        { category: "sizes", checks: [{ name: "a", status: "fail", detail: "wrong size" }] },
+      ],
+    },
+    "wf.yml",
+  );
+  assert.equal(result.status, "complete");
+  assert.equal(result.findings[0]?.rule, "sizes/a");
 });
 
 test("a real conformance failure stays a verdict with its findings", () => {
@@ -411,4 +431,29 @@ test("scoredResult carries the inventory, capped and trimmed", () => {
 test("omits the inventory rather than sending an empty one", () => {
   assert.ok(!("assets" in scoredResult("qProbe", 97, [])));
   assert.ok(!("assets" in scoredResult("qScan", 100, [], [])));
+});
+
+test("platform fingerprints distinguish advisory IDs and packages within a lockfile", () => {
+  const advisory = (name: string, id: string) => ({
+    ruleId: "dep-advisory",
+    location: { file: "package-lock.json", line: 1 },
+    advisory: { package: name, id },
+  });
+  const posted = toPayloadFindings([
+    advisory("alpha", "A"),
+    advisory("beta", "A"),
+    advisory("alpha", "B"),
+  ]);
+  assert.equal(new Set(posted.map((f) => f.fingerprint)).size, 3);
+});
+
+test("a conformance report containing only skips cannot claim completion", () => {
+  for (const overall of ["ERROR", "PASS"]) {
+    const r = conformanceResult(
+      { overall, counts: { pass: 0, fail: 0, skip: 1 }, categories: [] },
+      "workflow.yml",
+    );
+    assert.equal(r.status, "failed");
+    assert.equal(r.score, null);
+  }
 });

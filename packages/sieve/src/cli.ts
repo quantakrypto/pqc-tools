@@ -6,7 +6,7 @@
  *   sieve --impl "<command...>" --param ml-kem-768 [--iterations N]
  *         [--vectors <dir>] [--timing] [--only a,b] [--timeout-ms N] [--json]
  *
- * Exit codes: 0 on overall PASS, 1 on overall FAIL, 2 on a usage error.
+ * Exit codes: 0 on overall PASS, 1 on FAIL or ERROR, 2 on a usage error.
  *
  * Zero runtime dependencies — argument parsing is hand-rolled below.
  */
@@ -55,7 +55,7 @@ OPTIONS:
   --json               Emit the report as JSON instead of human-readable text.
   -h, --help           Show this help.
 
-EXIT: 0 = PASS, 1 = FAIL, 2 = usage error.`;
+EXIT: 0 = PASS, 1 = FAIL or ERROR, 2 = usage error.`;
 
 class UsageError extends Error {}
 
@@ -193,8 +193,15 @@ async function main(): Promise<number> {
 }
 
 main().then(
-  (code) => process.exit(code),
+  (code) => {
+    process.exitCode = code;
+  },
   (err) => {
+    if (err instanceof RangeError) {
+      process.stderr.write(`sieve: ${err.message}\n`);
+      process.exitCode = 2;
+      return;
+    }
     process.stderr.write(`sieve: fatal: ${(err as Error).stack ?? String(err)}\n`);
     process.exit(2);
   },

@@ -54,3 +54,10 @@ test("formatJson is valid JSON; formatHuman shows OVERALL", () => {
   assert.match(h, /OVERALL: PASS/);
   assert.match(h, /correctness/);
 });
+
+test("a PASS requires a completed, non-advisory check", () => {
+  assert.equal(overallVerdict([]), "ERROR");
+  assert.equal(overallVerdict([mk("kat", "skip")]), "ERROR");
+  assert.equal(overallVerdict([mk("timing", "pass"), mk("kat", "skip")]), "ERROR");
+  assert.equal(overallVerdict([{ ...mk("kat", "pass"), checks: [] }]), "ERROR");
+});

@@ -56,7 +56,7 @@ const FIX_CASES: FixCase[] = [
     before: "const s = tls.connect({ host, minVersion: 'TLSv1' });\n",
   },
   {
-    name: "tls secureProtocol TLSv1_1_method → TLSv1_3_method",
+    name: "tls secureProtocol TLSv1_1_method → minVersion TLSv1.3",
     filename: "client.js",
     ruleId: "tls-legacy-version",
     before: "https.request({ secureProtocol: 'TLSv1_1_method' }, cb);\n",

@@ -111,6 +111,8 @@ interface WalkOptions {
   noDefaultIgnores?: boolean;
   /** Max file size in bytes; larger files are skipped. */
   maxFileSize?: number;
+  /** Include generated and bundled source files (including .min.js). */
+  scanMinified?: boolean;
 }
 
 /** Normalise a path to forward-slash POSIX separators. */
@@ -317,12 +319,16 @@ export async function* walkFiles(root: string, options: WalkOptions = {}): Async
  */
 export async function* walkFilesSized(
   root: string,
-  options: WalkOptions = {},
+  options: WalkOptions & { files?: string[] } = {},
+  onUnreadable?: () => void,
 ): AsyncGenerator<WalkedFile> {
-  const include = options.include ?? [];
-  const exclude = options.exclude ?? [];
-  const maxFileSize = options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE;
-  const ignores = options.noDefaultIgnores ? [] : DEFAULT_IGNORES;
+  const ctx: WalkContext = {
+    include: options.include ?? [],
+    exclude: options.exclude ?? [],
+    maxFileSize: options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE,
+    ignores: options.noDefaultIgnores ? [] : DEFAULT_IGNORES,
+    scanMinified: options.scanMinified === true,
+  };
 
   const rootStat = await stat(root);
 
@@ -330,16 +336,28 @@ export async function* walkFilesSized(
   if (rootStat.isFile()) {
     const name = toPosix(path.basename(root));
     if (
-      !isBinaryPath(name) &&
-      isIncluded(name, include) &&
-      passesSizeLimit(name, rootStat.size, maxFileSize)
+      (!options.files || options.files.some((file) => toPosix(file) === name)) &&
+      eligiblePath(name, ctx) &&
+      passesSizeLimit(name, rootStat.size, ctx.maxFileSize)
     ) {
       yield { rel: name, size: rootStat.size };
     }
     return;
   }
 
-  yield* walkDir(root, "", { include, exclude, maxFileSize, ignores });
+  // Explicit scans skip traversal, but still apply all file filters before
+  // the serial scanner or worker pool reads a file. Preserve read diagnostics
+  // for paths that disappeared since Git listed them.
+  if (options.files) {
+    for (const rel of [...new Set(options.files.map(toPosix))].sort()) {
+      if (!eligiblePath(rel, ctx)) continue;
+      const file = await sizeFile(path.join(root, rel), rel, ctx.maxFileSize, onUnreadable);
+      if (file) yield file;
+    }
+    return;
+  }
+
+  yield* walkDir(root, "", ctx);
 }
 
 interface WalkContext {
@@ -347,6 +365,30 @@ interface WalkContext {
   exclude: readonly string[];
   maxFileSize: number;
   ignores: readonly string[];
+  scanMinified: boolean;
+}
+
+/** Manifest names like yarn.lock and generated .min.js override the binary heuristic. */
+function eligiblePath(rel: string, ctx: WalkContext): boolean {
+  if (isExcluded(rel, ctx.exclude) || !isIncluded(rel, ctx.include)) return false;
+  if (isManifestFile(rel)) return true;
+  if (isGeneratedPath(rel)) return ctx.scanMinified;
+  return !isBinaryPath(rel);
+}
+
+async function sizeFile(
+  abs: string,
+  rel: string,
+  maxFileSize: number,
+  onUnreadable?: () => void,
+): Promise<WalkedFile | undefined> {
+  try {
+    const { size } = await stat(abs);
+    if (passesSizeLimit(rel, size, maxFileSize)) return { rel, size };
+  } catch {
+    onUnreadable?.();
+  }
+  return undefined;
 }
 
 /**
@@ -403,24 +445,8 @@ async function* walkDir(
       continue;
     }
 
-    if (!entry.isFile()) continue;
-    if (isExcluded(rel, ctx.exclude)) continue;
-    if (!isIncluded(rel, ctx.include)) continue;
-    // Dependency manifests (incl. yarn.lock / pnpm-lock.yaml) are always read —
-    // they carry the dependency tree and must not be dropped as binary/generated.
-    const manifest = isManifestFile(rel);
-    if (!manifest && isBinaryPath(rel)) continue;
-    if (!manifest && isGeneratedPath(rel)) continue;
-
-    let size: number;
-    try {
-      const s = await stat(abs);
-      if (!passesSizeLimit(rel, s.size, ctx.maxFileSize)) continue;
-      size = s.size;
-    } catch {
-      continue;
-    }
-
-    yield { rel, size };
+    if (!entry.isFile() || !eligiblePath(rel, ctx)) continue;
+    const file = await sizeFile(abs, rel, ctx.maxFileSize);
+    if (file) yield file;
   }
 }

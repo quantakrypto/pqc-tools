@@ -4,7 +4,7 @@
  * win on large monorepos where most files don't change between runs.
  *
  * Invalidation is conservative and whole-cache: the cache stores a RULESET
- * FINGERPRINT (tool version + the active detector ids + disabled rules). If any
+ * FINGERPRINT (tool version + detector ids + disabled rules + scan scopes). If any
  * of those differ from the current run, the entire cache is discarded and
  * rebuilt, so upgrading the tool or changing the rules never serves stale
  * results. Per file, a content-hash mismatch re-scans just that file.
@@ -41,16 +41,17 @@ export function hashContent(content: string): string {
 
 /**
  * Fingerprint of everything that changes what a scan produces: the tool version,
- * the active detector ids (sorted), and the disabled-rule set (sorted). A change
- * to any of these invalidates the whole cache.
+ * the active detector ids, disabled rules, and effective scan scopes. Include
+ * scopes even for incremental scans so unvisited files cannot keep stale results.
  */
 export function rulesetFingerprint(
   detectors: readonly Detector[],
   disabledRules: readonly string[] | undefined,
+  scopes = { source: true, config: true, deps: true },
 ): string {
   const ids = detectors.map((d) => d.id).sort();
   const disabled = [...(disabledRules ?? [])].sort();
-  return `v${VERSION}|d:${ids.join(",")}|x:${disabled.join(",")}`;
+  return JSON.stringify([VERSION, ids, disabled, scopes.source, scopes.config, scopes.deps]);
 }
 
 /**

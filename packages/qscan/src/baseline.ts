@@ -9,7 +9,7 @@
  * and adds only the small filename-resolution / API-shape conveniences the CLI
  * and `@quantakrypto/action` rely on.
  *
- * The on-disk format is core's {@link Baseline}: `{ version, fingerprints }`,
+ * The on-disk format is core's {@link Baseline}: `{ version, fingerprints, counts? }`,
  * where each fingerprint is a full, line-INSENSITIVE SHA-256 (so unrelated edits
  * that shift line numbers no longer invalidate a baseline).
  */
@@ -36,6 +36,17 @@ export type { Baseline };
  */
 export const fingerprint = fingerprintFinding;
 
+// Keep the historical Set API while retaining duplicate counts on round trips
+// through readBaseline → applyBaseline. A caller-provided Set accepts one per key.
+class AcceptedFingerprints extends Set<string> {
+  constructor(
+    readonly counts: Baseline["counts"],
+    keys: string[],
+  ) {
+    super(keys);
+  }
+}
+
 /**
  * Partition findings into those kept and those suppressed by a baseline.
  *
@@ -53,9 +64,13 @@ export function applyBaseline(
   baseline: Baseline | ReadonlySet<string>,
 ): { kept: Finding[]; suppressed: Finding[] } {
   const resolved: Baseline =
-    baseline instanceof Set
-      ? { version: BASELINE_VERSION, fingerprints: [...baseline] }
-      : (baseline as Baseline);
+    "fingerprints" in baseline
+      ? baseline
+      : {
+          version: BASELINE_VERSION,
+          fingerprints: [...baseline],
+          counts: baseline instanceof AcceptedFingerprints ? baseline.counts : undefined,
+        };
   const { newFindings, suppressed } = coreApplyBaseline(findings, resolved);
   return { kept: newFindings, suppressed };
 }
@@ -79,25 +94,8 @@ export function buildBaseline(findings: readonly Finding[]): Baseline {
  * @throws {Error} If the file cannot be read or is not valid baseline JSON.
  */
 export async function readBaseline(path: string): Promise<Set<string>> {
-  const { readFile } = await import("node:fs/promises");
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (cause) {
-    throw new Error(`could not read baseline file "${path}": ${errMessage(cause)}`);
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`baseline file "${path}" is not valid JSON: ${errMessage(cause)}`);
-  }
-
-  if (!isBaselineFile(parsed)) {
-    throw new Error(`baseline file "${path}" is missing a string "fingerprints" array`);
-  }
-  return new Set(parsed.fingerprints);
+  const { fingerprints, counts } = await loadBaseline(path, { strict: true });
+  return counts ? new AcceptedFingerprints(counts, fingerprints) : new Set(fingerprints);
 }
 
 /** Serialize and write a baseline to disk (pretty-printed, trailing newline). */
@@ -107,15 +105,8 @@ export async function writeBaseline(path: string, baseline: Baseline): Promise<v
   try {
     await writeFile(path, json, "utf8");
   } catch (cause) {
-    throw new Error(`could not write baseline file "${path}": ${errMessage(cause)}`);
+    throw new Error(`could not write baseline file "${path}": ${errMessage(cause)}`, { cause });
   }
-}
-
-/** Narrowing type guard for parsed baseline JSON. */
-function isBaselineFile(value: unknown): value is Baseline {
-  if (typeof value !== "object" || value === null) return false;
-  const obj = value as Record<string, unknown>;
-  return Array.isArray(obj.fingerprints) && obj.fingerprints.every((f) => typeof f === "string");
 }
 
 /** Extract a human message from an unknown thrown value. */

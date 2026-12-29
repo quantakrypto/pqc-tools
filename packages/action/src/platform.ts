@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { fingerprintFinding } from "@quantakrypto/core";
+import { fingerprintFinding, type Finding } from "@quantakrypto/core";
 
 /**
  * Reporting a check result back to quantakrypto.com.
@@ -174,6 +174,8 @@ export function toPayloadFindings(
     severity?: string;
     title?: string;
     remediation?: string;
+    advisory?: Finding["advisory"];
+    message?: string;
     location?: { file?: string; line?: number; snippet?: string };
   }[],
 ): PayloadFinding[] {
@@ -201,11 +203,17 @@ export function toPayloadFindings(
  */
 function fingerprintOf(f: {
   ruleId?: string;
+  advisory?: Finding["advisory"];
+  title?: string;
+  message?: string;
   location?: { file?: string; snippet?: string };
 }): string | undefined {
   if (!f.ruleId || !f.location?.file) return undefined;
   return fingerprintFinding({
     ruleId: f.ruleId,
+    advisory: f.advisory,
+    title: f.title,
+    message: f.message,
     location: { file: f.location.file, snippet: f.location.snippet },
   } as Parameters<typeof fingerprintFinding>[0]);
 }
@@ -267,8 +275,8 @@ export interface SieveLike {
  * badges and the posture series instead of recording ~35 invented defects. The
  * findings collapse to the one thing the owner can act on.
  *
- * `counts.pass === 0` is checked as well, so this stays correct against Sieve
- * versions released before the ERROR verdict existed.
+ * Legacy Sieve may label repeated harness errors as FAIL. A real failing
+ * check still counts as a verdict even if no other check passed.
  */
 export function conformanceResult(
   report: SieveLike,
@@ -285,8 +293,13 @@ export function conformanceResult(
       })),
   );
 
-  const neverRan = report.overall === "ERROR" || (report.counts?.pass ?? 0) === 0;
-  if (neverRan && failing.length > 0) {
+  const noPasses = (report.counts?.pass ?? 0) === 0;
+  const allHarnessErrors = failing.every((f) => f.message.startsWith("harness error:"));
+  const neverRan =
+    report.overall === "ERROR" || (noPasses && (report.overall !== "FAIL" || allHarnessErrors));
+  if (neverRan && !failing.length)
+    return crashedResult("Sieve", "No conformance checks completed.");
+  if (neverRan) {
     const impl = (report.impl ?? []).join(" ");
     return {
       status: "failed",

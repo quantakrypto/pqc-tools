@@ -67,6 +67,9 @@ test("review dates are well-formed and ordered, and match the stated interval", 
     PQC_STANDARDS.fips.mlDsa,
     PQC_STANDARDS.fips.slhDsa,
     PQC_STANDARDS.statefulHbs,
+    PQC_STANDARDS.cnsa,
+    PQC_STANDARDS.cnsaTimeline,
+    PQC_STANDARDS.transitionTimeline,
     ...PQC_STANDARDS.emerging,
     ...PQC_STANDARDS.hybrids,
   ];
@@ -81,7 +84,7 @@ test("mandate deadlines derive from each regime's own standards timeline", () =>
   // each regime's clause dates derive from its OWN dated timeline in
   // PQC_STANDARDS, with the documented boundary "after <year>" = effective the
   // LAST day of that year (`YYYY-12-31`). nist-ir-8547 uses transitionTimeline
-  // (2035 disallow); cnsa-2.0 uses cnsaTimeline (2033 disallow — CNSA's own
+  // (2035 disallow); cnsa-2.0 uses cnsaTimeline (2031 disallow — CNSA's own
   // general exclusive-use milestone). If a quarterly review moves a timeline and
   // the mandates don't follow, this fails.
   const timelineFor: Record<string, { deprecateAfter: number; disallowAfter: number }> = {
@@ -113,16 +116,17 @@ test("mandate deadlines derive from each regime's own standards timeline", () =>
 });
 
 test("standardsReviewStatus is deterministic around nextReview", () => {
+  const next = Date.parse(PQC_STANDARDS.nextReview);
   // The day before nextReview: not due, 1 day out.
-  const before = standardsReviewStatus(new Date("2026-10-18T12:00:00Z"));
+  const before = standardsReviewStatus(new Date(next - 12 * 3_600_000));
   assert.equal(before.due, false);
   assert.equal(before.daysUntil, 1);
   // On nextReview: due.
-  const on = standardsReviewStatus(new Date("2026-10-19T00:00:00Z"));
+  const on = standardsReviewStatus(new Date(next));
   assert.equal(on.due, true);
   assert.equal(on.daysUntil, 0);
   // Past nextReview: due and overdue (negative days).
-  const after = standardsReviewStatus(new Date("2026-11-19T00:00:00Z"));
+  const after = standardsReviewStatus(new Date(next + 86_400_000));
   assert.equal(after.due, true);
   assert.ok(after.daysUntil < 0);
 });

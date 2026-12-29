@@ -9,7 +9,7 @@ import { buildContext } from "@quantakrypto/core";
 
 import type { LlmClient } from "./client.js";
 import { TRIAGE_PROMPT_VERSION, TRIAGE_SCHEMA, TRIAGE_SYSTEM, triageUserPrompt } from "./prompt.js";
-import { cacheKey, loadResponseCache, saveResponseCache } from "./response-cache.js";
+import { requestCacheKey, loadResponseCache, saveResponseCache } from "./response-cache.js";
 
 const SEVERITY_RANK: Record<Severity, number> = {
   critical: 0,
@@ -47,26 +47,35 @@ export async function triageFindings(
 
   for (const f of targets) {
     const fp = opts.fingerprint(f);
-    const key = cacheKey({
-      promptVersion: TRIAGE_PROMPT_VERSION,
-      model,
-      contextLevel: opts.level,
-      fingerprint: fp,
-    });
+    const content =
+      opts.level === "metadata" ? "" : await opts.readFile(f.location.file).catch(() => "");
+    const request = {
+      system: TRIAGE_SYSTEM,
+      user: triageUserPrompt(buildContext(f, opts.level, content)),
+      schema: TRIAGE_SCHEMA,
+      maxTokens: 512,
+    };
+    const key = cache
+      ? requestCacheKey(
+          {
+            promptVersion: TRIAGE_PROMPT_VERSION,
+            model,
+            contextLevel: opts.level,
+            fingerprint: fp,
+          },
+          request,
+        )
+      : "";
     if (cache?.has(key)) {
       const cached = cache.get(key) as TriageVerdict;
       out.set(fp, { ...cached, fingerprint: fp });
       continue;
     }
-    const content =
-      opts.level === "metadata" ? "" : await opts.readFile(f.location.file).catch(() => "");
-    const ctx = buildContext(f, opts.level, content);
-    const raw = (await opts.client.complete({
-      system: TRIAGE_SYSTEM,
-      user: triageUserPrompt(ctx),
-      schema: TRIAGE_SCHEMA,
-      maxTokens: 512,
-    })) as { exposureScore: number; priority: "now" | "soon" | "later"; rationale: string };
+    const raw = (await opts.client.complete(request)) as {
+      exposureScore: number;
+      priority: "now" | "soon" | "later";
+      rationale: string;
+    };
     const verdict: TriageVerdict = {
       fingerprint: fp,
       exposureScore: raw.exposureScore,

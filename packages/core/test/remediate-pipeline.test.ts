@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { remediateFindings, configToggleCodemod } from "../src/index.js";
+import { remediateFindings, configToggleCodemod, verifyFix } from "../src/index.js";
 import type { Finding, Patch } from "../src/index.js";
 
 function tlsFinding(file = "server.ts"): Finding {
@@ -23,6 +23,41 @@ function tlsFinding(file = "server.ts"): Finding {
 }
 const LEGACY = "const opts = { minVersion: 'TLSv1.1' };\n";
 const policy = { findingFiles: new Set(["server.ts"]), manifestFiles: new Set<string>() };
+
+const target = verifyFix(LEGACY, { filename: "server.ts" }).findings[0];
+const fixed = LEGACY.replace("TLSv1.1", "TLSv1.3");
+const sibling = "const b = { rejectUnauthorized: false };\n";
+
+async function checkEdit(original: string, newContent: string) {
+  return remediateFindings([target], {
+    readContent: () => original,
+    patchSource: () => ({
+      ruleId: target.ruleId,
+      path: target.location.file,
+      source: "llm",
+      newContent,
+    }),
+    policy,
+  });
+}
+
+test("a stale finding cannot be credited for removing a different occurrence", async () => {
+  for (const before of [sibling, LEGACY.replace("opts", "other"), "\n" + LEGACY]) {
+    const result = await checkEdit(before, fixed);
+    assert.equal(result.applied.length, 0);
+    assert.match(result.rejected[0].reason, /verify_fix/);
+  }
+});
+
+test("remaining finding identities and duplicate counts must be a subset of the originals", async () => {
+  const before = LEGACY + LEGACY.replace("opts", "alternate") + sibling;
+  for (const after of [fixed + sibling + sibling, fixed + sibling.replace("const b", "const c")]) {
+    const result = await checkEdit(before, after);
+    assert.equal(result.applied.length, 0);
+  }
+  // The original sibling on a different line is still the same finding.
+  assert.equal((await checkEdit(before, fixed + sibling)).applied.length, 1);
+});
 
 test("a verified codemod patch is applied", async () => {
   const res = await remediateFindings([tlsFinding()], {

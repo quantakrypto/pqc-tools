@@ -11,8 +11,7 @@ step.
 
 - **Zero runtime dependencies.** Node built-ins only; the engine is
   [`@quantakrypto/core`](../core).
-- **CI-friendly.** Severity thresholds drive the exit code; baselines suppress
-  known findings so the build only fails on *new* problems.
+- **CI-friendly.** A baseline lets you accept known occurrences for the severity check. The optional mandate check still evaluates every finding.
 - **Multiple formats.** `human` (default), `json`, SARIF 2.1.0 for code-scanning
   dashboards, a CycloneDX 1.6 **CBOM** for compliance tooling, an ISO 27001
   A.8.24 **evidence** report, and an **OpenVEX** 0.2.0 document for VEX pipelines.
@@ -80,9 +79,9 @@ qscan [path] [options]
 | `--since <git-ref>` | With `--changed`, diff against `<git-ref>` (implies `--changed`). | working tree |
 | `--parallel` | Scan using a worker-thread pool when the workload is large enough. | off |
 | `--concurrency <n>` | Worker count for `--parallel` (implies `--parallel`). `0` forces serial. | CPU count |
-| `--audit` | Opt-in supply-chain checks (see below): dependency advisories via each ecosystem's own audit tool, plus a declared-source-repository (provenance) check. Findings merge into the report and the exit code; a missing tool or network hiccup degrades to a stderr diagnostic. | off |
+| `--audit` | Check project dependency advisories and the declared source repository. Review stderr for skipped checks and incomplete coverage. | off |
 | `--mandate <id>` | Gate findings against a compliance mandate's dated clauses (`cnsa-2.0`, `nist-ir-8547`; repeatable). Reports each prohibited finding with its clause + deadline; fails the build only once a disallow deadline has passed. Verdicts also ride in `--format json` (`mandateMapping`), `sarif` (`run.properties.mandate`), and `evidence` (hashed). | off |
-| `--lead-months <n>` | Fail early when a `--mandate` disallow deadline is within `n` months. | — |
+| `--lead-months <n>` | Start enforcing a disallow deadline `n` calendar months early in UTC. Use `0` for the deadline itself. | — |
 | `--fail-now` | Fail on any `--mandate`-prohibited finding, ignoring the deadline. | off |
 | `--policy <file>` | Org crypto-policy JSON: adds §4 verdicts to `--format evidence`; with `--mandate`, permitted/in-transition families are acknowledged and exempt from the early gate (`--fail-now`/`--lead-months`), but a passed disallow deadline still fails. | — |
 | `--profile <id>` | Standards regime for the migration-targets footer: `nist`, `cnsa-2.0`, `bsi-tr-02102`, `anssi`, `uk-ncsc`. | `nist` |
@@ -91,26 +90,26 @@ qscan [path] [options]
 | `--triage` | BYOK LLM pass that re-ranks findings by real exposure and explains them. Never suppresses; never changes the exit code. Needs an API key. | off |
 | `--triage-floor <level>` | With `--triage`, only triage findings at/above this level. | `medium` |
 | `--context <level>` | How much source is shared with the LLM: `metadata`, `snippet`, `function`, `file` (key material redacted, best-effort — review with `--dry-run`). | `snippet` |
-| `--dry-run` | With `--triage`, print the exact payload that would be sent and exit without contacting the provider. | off |
+| `--dry-run` | Preview triage context without contacting the provider. The severity and mandate checks still determine the exit code. | off |
 | `--llm-provider <name>` | BYOK provider: `anthropic` or `openai-compatible`. | `anthropic` |
 | `--llm-model <id>` | Model id for the BYOK provider. | provider default |
-| `--baseline <file>` | Suppress findings whose fingerprint is in the baseline file (severity gate only — the `--mandate` gate is evaluated on pre-baseline findings, so a baseline can't waive a regulatory deadline). | — |
+| `--baseline <file>` | Suppress up to the accepted count of each fingerprint for the severity check. The mandate check includes suppressed findings. | — |
+| `--no-snippets` | Omit source snippets from JSON and SARIF findings. Sensitive findings always omit snippets. | off |
 | `--write-baseline <file>` | Write current findings as a baseline, then exit 0. | — |
 | `--quiet` | Suppress the human summary banner. | off |
 | `-v, --version` | Print version and exit. | — |
 | `-h, --help` | Print help and exit. | — |
 
-This table covers the common flags. Run `qscan --help` for the authoritative,
-complete list (including `--sign`/`--timestamp`, `--crypto-agility`, `--merge`,
-`--cache`, `--top`, `--max-findings`, `--no-snippets`, `--color`), plus the
-subcommands `qscan hndl init` and `qscan crypto-agility emit|validate`.
+Run `qscan --help` for the full flag list and the subcommands `qscan hndl init` and `qscan crypto-agility emit|validate`.
+
+JSON and evidence reports store only file paths and line or column coordinates in `inventory.assets[].locations`. Use `--no-snippets` when sharing a JSON or SARIF report that should also omit source text from individual findings.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | No findings at/above the threshold — or a baseline was written. |
-| `1` | One or more findings at/above the severity threshold. |
+| `0` | Neither the severity check nor a configured mandate check failed, or qScan wrote a baseline. |
+| `1` | An unsuppressed finding meets the severity threshold, or a mandate check failed. |
 | `2` | Usage error or I/O failure. |
 
 ### Config file (`quantakrypto.config.json`)
@@ -152,37 +151,34 @@ file or piped are always plain text.
 
 ## Baselines
 
-A baseline records the **fingerprints** of findings you have already triaged.
-qScan uses the **canonical baseline** shared across the whole monorepo
-(`@quantakrypto/core`, the GitHub Action, and this CLI): a single on-disk format and a
-single fingerprint algorithm, so a baseline written by one tool is understood by
-the others.
+A baseline records how many occurrences of each finding you accept. qScan, the GitHub Action and [`@quantakrypto/core`](../core) share the same format. The CLI removes accepted occurrences from the findings list. The inventory, readiness score and mandate check still cover the full scan.
 
-A fingerprint is a full SHA-256 of `ruleId|file|normalizedSnippet`. It is
-deliberately **line-insensitive** — unrelated edits that shift line numbers no
-longer invalidate it — and the snippet's whitespace is normalized so
-reformatting doesn't either. It ignores volatile fields like severity wording or
-timestamps.
+For source findings, the fingerprint is a SHA-256 hash of the rule ID, file path and whitespace-normalized snippet. Moving a line within the file keeps its fingerprint. If you accept one occurrence and later add the same line again, the second occurrence counts as new.
+
+For dependency advisories from `--audit`, the fingerprint includes the manifest path, package name and advisory ID. Accepting one advisory leaves other packages and other advisory IDs on that manifest in scope.
+
+Review the full scan before accepting its findings. Use the same scan root, filters and audit options when you create and apply the baseline.
 
 ```bash
-# 1. Accept the current state of the world.
+qscan .
+mkdir -p .quantakrypto
 qscan . --write-baseline .quantakrypto/baseline.json
-
-# 2. From now on, fail only on findings that are NOT in the baseline.
 qscan . --baseline .quantakrypto/baseline.json
 ```
 
-The baseline file is plain JSON:
+Version 2 stores sorted, unique fingerprints. Each accepts one occurrence by default. The optional `counts` object records the total accepted for repeated fingerprints. This example accepts two occurrences of the same finding.
 
 ```json
 {
-  "version": 1,
-  "fingerprints": [
-    "0f1e2d3c4b5a...full-sha256...",
-    "a1b2c3d4e5f6...full-sha256..."
-  ]
+  "version": 2,
+  "fingerprints": ["0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"],
+  "counts": {
+    "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0": 2
+  }
 }
 ```
+
+**Migrating from version 1.** Each old source fingerprint accepts at most one occurrence. Version 1 grouped every advisory on a manifest under one fingerprint, so those entries no longer suppress advisories. Review the findings that reappear and regenerate the baseline with `--write-baseline` only after deciding which occurrences to accept. Include `--audit` to record reviewed dependency advisories. A missing or malformed file passed to `--baseline` exits with code 2.
 
 ## Incremental scans
 
@@ -212,49 +208,32 @@ qscan . --concurrency 4          # pin the worker count (implies --parallel)
 
 ## Supply-chain audit (`--audit`, opt-in)
 
-`--audit` layers three supply-chain checks on top of the normal scan. It is
-**opt-in** because two of them shell out (dependency advisories) or make a network
-request (provenance); a default `qscan .` stays offline. Every check **degrades
-gracefully** — a missing tool, an unparseable output, or a network hiccup becomes
-a `qscan: audit: …` diagnostic on stderr, never a hard failure. Any findings it
-does produce merge into the report **and the exit code**, so a known-vulnerable
-dependency can gate CI.
+A default scan stays offline. `--audit` also runs installed dependency audit tools and checks the declared source repository over the network. Their findings contribute to the report and severity check. The inventory retains algorithms found during the static scan.
 
 ```bash
-qscan . --audit                       # add advisory + provenance checks
+qscan . --audit
 qscan . --audit --format sarif -o qscan.sarif
 ```
 
-1. **Dependency advisories.** For each ecosystem present at the scan root, qScan
-   runs that ecosystem's own audit tool and turns its advisories into
-   `dependency` findings (`ruleId: dep-advisory`, severity from the advisory,
-   `<pkg>@<ver>: <summary> (<ID>)`, remediation = the patched version):
-   - Rust — `Cargo.toml` / `Cargo.lock` → `cargo audit --json`
-   - Python — `requirements*.txt` / `pyproject.toml` → `pip-audit --format json`
-   - npm — `package-lock.json` → `npm audit --json`
+### Dependency advisories
 
-   The tool must be on `PATH`; if it is not, that ecosystem is skipped with a
-   diagnostic (`cargo audit not available, skipped`). This complements the
-   built-in **quantum-vulnerable-dependency** database (which flags packages whose
-   *purpose* is classical public-key crypto) with **known-CVE** coverage.
+qScan looks for manifests at the scan root and runs the matching tools on `PATH`. Each `dep-advisory` finding identifies a package and advisory. JSON exposes these as `advisory.package` and `advisory.id`.
 
-2. **PQC parameter / size verification** *(a default detector, always on — not
-   gated behind `--audit`)*. Flags code that has already reached for a
-   post-quantum KEM but got it subtly wrong: a **pre-standard round-3 Kyber**
-   (`pqc_kyber`, `pqcrypto-kyber`, `Kyber768`, …) used where FIPS 203 ML-KEM is
-   intended (`pqc-prestandard-kem`, confidence raised when a FIPS-203/ML-KEM/NIST
-   claim is in the same file), and an **ML-KEM/Kyber byte size that names a
-   different parameter set** than the code advertises (`pqc-parameter-mismatch`,
-   conservative — fires only on an exact size against a conflicting advertised
-   level).
+| Project input | Command |
+|---|---|
+| `Cargo.lock` or `Cargo.toml` | `cargo audit --json` |
+| Each `requirements*.txt` | `pip-audit --format json --disable-pip --no-deps --strict -r <file>` |
+| `package-lock.json` | `npm audit --json` |
 
-3. **Provenance / declared source repository.** Reads the root manifest's
-   repository URL (`package.json` `repository`, `Cargo.toml` `repository`,
-   `pyproject.toml` `[project.urls]`). A manifest that declares **no** repository
-   yields an info finding (`provenance-repo-missing`); with `--audit`, a declared
-   URL that **404s or does not resolve** yields `provenance-repo-unresolved`
-   (medium). The HEAD request is the only network call qScan itself makes;
-   transient network errors are skipped silently.
+For Python, provide fully pinned requirements, including transitive dependencies you want checked. Each file gets its own audit. qScan disables pip installation and dependency resolution, so coverage is limited to the listed pins. It skips `pyproject.toml` for dependency auditing with a diagnostic because project resolution requires pip. Export a pinned requirements file to include those dependencies. See [pip-audit usage](https://github.com/pypa/pip-audit#usage).
+
+**Check coverage before accepting a result.** Missing tools, unsupported inputs, malformed reports, error responses and failed runs without advisory results produce diagnostics. An audit tool can also exit nonzero when it finds advisories. qScan keeps those findings when the report is valid. Diagnostics alone do not fail the scan, so a zero exit code can accompany an incomplete audit. Review stderr without `--quiet` or inspect `auditDiagnostics` on the result returned by `await runQscan(options)`.
+
+### Source repository
+
+qScan reads the first available root manifest among `package.json`, `Cargo.toml` and `pyproject.toml`. A missing repository declaration yields an informational finding. A repository that cannot be resolved or returns HTTP 404 or 410 yields a medium finding. Transient network problems produce a diagnostic.
+
+The static detectors for pre-standard Kyber usage (`pqc-prestandard-kem`) and inconsistent parameter sizes (`pqc-parameter-mismatch`) also run during the default offline scan.
 
 ## CBOM (CycloneDX)
 
@@ -295,13 +274,9 @@ the `@id` derives from the finding set).
 
 ## Triage (opt-in, BYOK)
 
-`--triage` adds an optional LLM pass that **re-ranks and explains** findings by
-their real-world exposure. It is purely additive: it **never suppresses** a
-finding and **never changes the exit code** (that is still computed from severity
-alone), so it cannot mask a problem or gate CI. It is **bring-your-own-key** —
-provide an API key via `QK_LLM_API_KEY` (or `ANTHROPIC_API_KEY` /
-`OPENAI_API_KEY`); without a key, triage is skipped and the deterministic scan is
-unaffected.
+`--triage` adds an optional LLM pass that re-ranks and explains findings. Both live triage and `--triage --dry-run` preserve the exit code calculated from severity and mandate checks. A preview can therefore print the proposed context and still exit 1.
+
+For live triage, supply your own key through `QK_LLM_API_KEY`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Without a key, qScan skips live triage and returns the deterministic scan.
 
 ```bash
 # Re-rank + annotate findings at/above the floor (default floor: medium).
@@ -310,23 +285,15 @@ qscan . --triage
 # Only triage the most serious findings, with a specific provider/model.
 qscan . --triage --triage-floor high --llm-provider anthropic --llm-model claude-sonnet-5
 
-# See exactly what would be sent — contacts nothing, needs no key.
+# Review the redacted context without a provider call or API key.
 qscan . --triage --dry-run
 ```
 
-`--context` controls how much source leaves the machine (`metadata` | `snippet` |
-`function` | `file`, default `snippet`); key material is redacted on every payload
-(best-effort — pattern-based, so review with `--dry-run`). `--dry-run` prints the
-exact, redacted payload and exits **without contacting the provider**, so you can
-review what triage would send before enabling it.
+Use `--context` to choose how much source the provider receives. The options are `metadata`, `snippet` (default), `function` and `file`. Redaction uses pattern matching and can miss sensitive content. Review the preview with `--dry-run` before enabling live triage.
 
 ## Remediation (`qremediate`)
 
-This package also ships a `qremediate` bin that **applies** fixes, not just
-reports them. It scans, then for each finding a deterministic **codemod** proposes
-a patch; every patch must clear a **verify gate** (the crypto finding is gone and
-no new crypto finding is introduced) and a patch policy (only files that have
-findings, plus dependency manifests) before it is offered.
+`qremediate` proposes a patch for each supported finding. Verification checks that the target occurrence existed, that the patch removes it and that no new finding appears. The patch policy restricts the files it may change.
 
 ```bash
 qremediate .                 # print a unified diff of every verified fix (default; writes nothing)
@@ -334,20 +301,16 @@ qremediate . --mode apply    # write the verified fixes into the working tree
 qremediate . --mode pr       # commit them to a new branch and open a DRAFT PR (never merges)
 ```
 
-Deterministic codemod fixes are safe to apply directly. With `--llm` (BYOK, same
-keys as `--triage`), an LLM can also propose fixes codemods can't:
+For a simple Node TLS configuration using a legacy TLS 1.0 or 1.1 `secureProtocol` method, the codemod can replace it with `minVersion: 'TLSv1.3'`. Conflicting version settings require manual review.
+
+Use `--llm` with the same credentials as `--triage` to request additional proposals.
 
 ```bash
 qremediate . --llm --mode diff   # review LLM-proposed fixes as a diff first
 qremediate . --llm --mode pr     # or stage them as a draft PR
 ```
 
-**Review LLM-proposed fixes before trusting them.** The verify gate only confirms
-the classical crypto finding was removed (a crypto-count check) — it is **not** a
-full semantic safety review, so read every LLM-proposed change as a diff. Prefer
-`--mode diff` or `--mode pr` for `--llm` fixes; `--mode apply` writes straight to
-the working tree. Draft PRs are built in an isolated git worktree (your checkout is
-never touched) and are **never** auto-merged.
+**Review the diff and test the edited application before relying on a fix.** The verifier checks detector results. It cannot establish runtime compatibility. `--mode apply` writes to the working tree. Draft PRs use an isolated git worktree and require a manual merge.
 
 ## CI
 
@@ -363,10 +326,10 @@ jobs:
   quantum-readiness:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
       - name: Scan for quantum-vulnerable crypto
         run: npx @quantakrypto/qscan . --severity-threshold high --baseline .quantakrypto/baseline.json
 
@@ -374,7 +337,7 @@ jobs:
       - name: Generate SARIF
         if: always()
         run: npx @quantakrypto/qscan . --format sarif -o qscan.sarif
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         if: always()
         with:
           sarif_file: qscan.sarif

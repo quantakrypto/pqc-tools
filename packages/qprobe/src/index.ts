@@ -9,6 +9,7 @@
  */
 import type { CryptoInventory, Finding } from "@quantakrypto/core";
 import { buildInventory } from "@quantakrypto/core";
+import { assessProbe } from "./report.js";
 import type { Target } from "./target.js";
 import { authorizeTargets, type AttestationInput } from "./attest.js";
 import {
@@ -129,7 +130,9 @@ export interface RunOptions {
 export interface RunResult {
   reports: EndpointReport[];
   findings: Finding[];
-  inventory: CryptoInventory;
+  /** Only a completed primary handshake on every target yields a score. */
+  probeComplete: boolean;
+  inventory: CryptoInventory<number | null> & { readinessStatus?: "unknown" };
 }
 
 const delay = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -153,5 +156,5 @@ export async function runProbe(opts: RunOptions): Promise<RunResult> {
     );
   }
   const findings = reports.flatMap((r) => r.findings);
-  return { reports, findings, inventory: buildInventory(findings) };
+  return { reports, findings, ...assessProbe(reports, buildInventory(findings)) };
 }

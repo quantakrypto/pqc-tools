@@ -2,18 +2,21 @@
  * On-disk cache of validated LLM responses, so reruns are reproducible and
  * cheap (temperature is 0, so the same inputs deserve the same output without a
  * second paid call). Keyed by `(promptVersion, model, contextLevel,
- * findingFingerprint)` — a prompt or model change simply produces new keys and
- * misses, so there is no stale-response hazard.
+ * findingFingerprint)` plus a digest of the complete redacted request. Context
+ * edits can change exposure without changing the baseline fingerprint.
  *
  * Mirrors `@quantakrypto/core`'s scan cache: atomic write (temp + rename),
  * tolerant load (missing/corrupt/wrong-version → empty). A cache is an
  * optimization, never a reason to fail.
  */
+import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
 import * as path from "node:path";
 import process from "node:process";
 
-const CACHE_VERSION = 1;
+import type { LlmRequest } from "./client.js";
+
+const CACHE_VERSION = 2;
 
 interface CacheFileShape {
   version: number;
@@ -28,6 +31,15 @@ export function cacheKey(parts: {
   fingerprint: string;
 }): string {
   return `${parts.promptVersion}|${parts.model}|${parts.contextLevel}|${parts.fingerprint}`;
+}
+
+/** Keep prompt content out of the on-disk key, including when sharing a full file. */
+export function requestCacheKey(
+  parts: Parameters<typeof cacheKey>[0],
+  request: LlmRequest,
+): string {
+  const digest = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  return `${cacheKey(parts)}|${digest}`;
 }
 
 /** Load the response cache, or an empty map on any problem. */

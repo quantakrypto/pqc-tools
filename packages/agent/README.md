@@ -16,8 +16,7 @@ so the offline MCP server never loads this package.
   per finding (annotate + re-rank, never suppress).
 - **`proposeFix(finding, opts)`** — ask the model for a corrected full file. Skips
   any file containing secrets; the result is gated downstream by `verify_fix`.
-- A response cache keyed by `(promptVersion, model, contextLevel, fingerprint)`
-  so reruns are reproducible and cheap.
+- The response cache includes the prompt version, model, context level, finding fingerprint and a digest of the redacted request. A change to the shared context prompts a fresh assessment.
 
 ## Usage
 

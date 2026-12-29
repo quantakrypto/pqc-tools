@@ -19,6 +19,7 @@
 import { createHash } from "node:crypto";
 
 import type { ScanResult } from "./types.js";
+import { reportAssets } from "./inventory.js";
 import { toCbom } from "./cbom.js";
 import { VERSION } from "./version.js";
 import { buildPolicyMapping } from "./policy.js";
@@ -152,7 +153,10 @@ export function buildReadinessReport(
       scannedRoot: result.root,
     },
     tool: { name: "qScan", version: VERSION },
-    inventory: result.inventory,
+    inventory: {
+      ...result.inventory,
+      ...(result.inventory.assets ? { assets: reportAssets(result.inventory.assets) } : {}),
+    },
     findings,
     ...(policyMapping ? { policyMapping } : {}),
     ...(mandateMapping ? { mandateMapping } : {}),

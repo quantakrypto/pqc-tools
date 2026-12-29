@@ -9,6 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { scanAdvisories } from "../src/advisories.js";
+import { applyBaseline, baselineFromFindings } from "../src/baseline.js";
 import type { ExecFn } from "../src/advisories.js";
 
 /** Build an exec stub from a map of `command` → stdout (or an error to throw). */
@@ -119,4 +120,119 @@ test("no manifests present → no findings, no diagnostics", async () => {
   });
   assert.deepEqual(findings, []);
   assert.deepEqual(diagnostics, []);
+});
+
+test("an accepted npm advisory cannot suppress a different package or ID", async () => {
+  const { findings } = await scanAdvisories("/repo", {
+    listDir: async () => ["package-lock.json"],
+    exec: execFrom({
+      npm: JSON.stringify({
+        vulnerabilities: {
+          alpha: {
+            via: [
+              { source: 1, severity: "low" },
+              { source: 2, severity: "critical" },
+            ],
+          },
+          beta: { via: [{ source: 1, severity: "critical" }] },
+        },
+      }),
+    }),
+  });
+  assert.equal(findings.length, 3);
+  const [accepted, otherId, otherPackage] = findings;
+  assert.deepEqual(accepted.advisory, { id: "npm-advisory-1", package: "alpha" });
+  const baseline = baselineFromFindings([accepted]);
+  const changed = { ...accepted, message: "edited summary" };
+  assert.deepEqual(applyBaseline([otherId, otherPackage, changed], baseline), {
+    newFindings: [otherId, otherPackage],
+    suppressed: [changed],
+  });
+});
+
+test("pip-audit runs against each requirements file without installation or environment fallback", async () => {
+  const calls: string[][] = [];
+  const { findings, diagnostics } = await scanAdvisories("/repo", {
+    listDir: async () => ["requirements.txt", "requirements-dev.txt", "pyproject.toml"],
+    exec: async (command, args, { cwd }) => {
+      assert.equal(cwd, "/repo");
+      calls.push([command, ...args]);
+      return {
+        stdout: JSON.stringify([{ name: "alpha", version: "1.0.0", vulns: [{ id: "PYSEC-1" }] }]),
+        stderr: "",
+      };
+    },
+  });
+  const manifests = ["requirements-dev.txt", "requirements.txt"];
+  assert.deepEqual(
+    calls,
+    manifests.map((file) => [
+      "pip-audit",
+      "--format",
+      "json",
+      "--disable-pip",
+      "--no-deps",
+      "--strict",
+      "-r",
+      file,
+    ]),
+  );
+  assert.deepEqual(
+    findings.map((f) => f.location.file),
+    manifests,
+  );
+  assert.ok(diagnostics.some((d) => d.includes("pyproject.toml") && d.includes("skipped")));
+});
+
+test("a pyproject alone is explicitly skipped when resolution would require pip", async () => {
+  const { findings, diagnostics } = await scanAdvisories("/repo", {
+    listDir: async () => ["pyproject.toml"],
+    exec: async () => assert.fail("must not audit the host environment"),
+  });
+  assert.deepEqual(findings, []);
+  assert.match(diagnostics.join(" "), /pyproject.toml.*skipped/);
+});
+
+test("a tool error document, malformed result or failed empty run never reads as a clean audit", async () => {
+  for (const [manifest, output] of [
+    ["package-lock.json", { error: { code: "ENOLOCK" } }],
+    ["package-lock.json", { vulnerabilities: [] }],
+    ["package-lock.json", { vulnerabilities: {} }],
+    ["Cargo.lock", { vulnerabilities: { count: 1, list: [] } }],
+    ["requirements.txt", { dependencies: [{ name: "alpha", skip_reason: "unknown" }] }],
+    ["requirements.txt", { error: "invalid input" }],
+  ] as const) {
+    const { findings, diagnostics } = await scanAdvisories("/repo", {
+      listDir: async () => [manifest],
+      exec: async () => {
+        throw Object.assign(new Error("fixture"), { code: 1, stdout: JSON.stringify(output) });
+      },
+    });
+    assert.deepEqual(findings, []);
+    assert.ok(diagnostics.length > 0, JSON.stringify(output));
+    if ("error" in output && manifest === "package-lock.json")
+      assert.match(diagnostics[0], /ENOLOCK/);
+  }
+});
+
+test("valid empty results are accepted and successful error envelopes are still diagnosed", async () => {
+  const listDir = async () => ["package-lock.json", "Cargo.lock", "requirements.txt"];
+  const success = await scanAdvisories("/repo", {
+    listDir,
+    exec: execFrom({
+      npm: '{"vulnerabilities":{}}',
+      cargo: '{"vulnerabilities":{"list":[]}}',
+      "pip-audit": '{"dependencies":[]}',
+    }),
+  });
+  assert.deepEqual(success, { findings: [], diagnostics: [] });
+  const failure = await scanAdvisories("/repo", {
+    listDir,
+    exec: execFrom({
+      npm: "{}",
+      cargo: '{"error":"failure"}',
+      "pip-audit": '{"dependencies":"bad"}',
+    }),
+  });
+  assert.equal(failure.diagnostics.length, 3);
 });

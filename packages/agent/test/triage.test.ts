@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { triageFindings } from "../src/triage.js";
 import type { LlmClient } from "../src/client.js";
@@ -52,4 +55,40 @@ test("findings below the floor are skipped (no provider call)", async () => {
   });
   assert.equal(verdicts.size, 0);
   assert.equal(calls, 0);
+});
+
+test("cached verdicts track the redacted request, even with a stable finding fingerprint", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "triage-cache-"));
+  const cacheFile = join(dir, "cache.json");
+  let calls = 0;
+  const mock: LlmClient = {
+    async complete({ user }) {
+      calls++;
+      return {
+        exposureScore: user.includes("publicAPI") ? 98 : 5,
+        priority: "soon",
+        rationale: "fixture",
+      };
+    },
+  };
+  const run = async (name: string) => {
+    const results = await triageFindings([finding()], {
+      cacheFile,
+      client: mock,
+      level: "file",
+      model: "test-model",
+      fingerprint: () => "stable-id",
+      readFile: async () => `function ${name}() { return opts; }`,
+    });
+    return results.get("stable-id")?.exposureScore;
+  };
+  try {
+    assert.equal(await run("localDemo"), 5);
+    assert.equal(await run("publicAPI"), 98);
+    assert.equal(await run("publicAPI"), 98);
+    assert.equal(calls, 2);
+    assert.doesNotMatch(await readFile(cacheFile, "utf8"), /publicAPI|localDemo/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

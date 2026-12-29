@@ -163,6 +163,7 @@ function summarizeScan(result: ScanResult): string {
   lines.push(`Files scanned: ${result.filesScanned}`);
   lines.push(`Findings: ${result.findings.length}`);
   lines.push(`Readiness score: ${inv.readinessScore}/100`);
+  if (result.analyzedFiles === 0) lines.push("No analyzable source files were scanned.");
   lines.push(`Harvest-now-decrypt-later exposure: ${inv.hndlCount} finding(s)`);
 
   const sev = SEVERITY_ORDER.filter((s) => (inv.bySeverity[s] ?? 0) > 0)
@@ -231,7 +232,11 @@ const scanPathTool: ToolDefinition = {
     if (!scanned.ok) return scanned.result;
     const result = scanned.value;
     if (format === "json") {
-      return textResult(JSON.stringify(result, null, 2));
+      const findings = result.findings.map((f) => {
+        if (!f.sensitive) return f;
+        return { ...f, location: { ...f.location, snippet: undefined } };
+      });
+      return textResult(JSON.stringify({ ...result, findings }, null, 2));
     }
     return textResult(summarizeScan(result));
   },
@@ -264,16 +269,13 @@ const inventoryCryptoTool: ToolDefinition = {
     if (!scanned.ok) return scanned.result;
     const result = scanned.value;
 
-    // Prefer a freshly built inventory from findings; fall back to the scan's own.
-    const built = await safe<CryptoInventory>("buildInventory", () =>
-      buildInventory(result.findings),
-    );
-    const inventory = built.ok ? built.value : result.inventory;
+    const inventory = result.inventory;
 
     const lines: string[] = [];
     lines.push(`Post-quantum readiness for ${result.root}`);
     lines.push(`Readiness score: ${inventory.readinessScore}/100`);
     lines.push(`HNDL exposure: ${inventory.hndlCount}`);
+    if (result.analyzedFiles === 0) lines.push("No analyzable source files were scanned.");
     lines.push("");
     lines.push("By algorithm:");
     for (const [algo, n] of Object.entries(inventory.byAlgorithm)) {
@@ -873,7 +875,7 @@ const verifyFixTool: ToolDefinition = {
     }
     if (!filename && languageToExtension(language) === null) {
       return errorResult(
-        `verify_fix: unknown language "${language}". Supported: js/ts, python, go, java, kotlin, csharp, rust, ruby, c/c++ — or pass a 'filename'.`,
+        `verify_fix: unknown language "${language}". Pass a supported source extension or a 'filename'.`,
       );
     }
 
@@ -1384,6 +1386,32 @@ const applyVerifiedPatchTool: ToolDefinition = {
   },
 };
 
+function formatProbeResult(run: import("@quantakrypto/qprobe").RunResult): ToolResult {
+  const { reports, findings } = run;
+  const probeComplete = run.probeComplete === true && run.inventory.readinessScore !== null;
+  const inventory = probeComplete
+    ? run.inventory
+    : { ...run.inventory, readinessScore: null, readinessStatus: "unknown" };
+  const lines: string[] = [];
+  for (const r of reports) {
+    lines.push(`${r.target.host}:${r.target.port} [${r.mode}]`);
+    const err = r.ssh?.error ?? r.tls?.error;
+    if (err) lines.push(`  Probe error: ${err}`);
+    for (const p of r.positives) lines.push(`  ✓ ${p}`);
+    for (const f of r.findings) lines.push(`  [${f.severity}] ${f.title} — ${f.message}`);
+  }
+  const score = probeComplete ? `${inventory.readinessScore}/100` : "unknown (incomplete probe)";
+  lines.push(
+    `\n${findings.length} finding(s) · ${inventory.hndlCount} HNDL-exposed · readiness ${score}`,
+  );
+  return {
+    content: [
+      { type: "text", text: lines.join("\n") },
+      { type: "text", text: JSON.stringify({ probeComplete, findings, inventory }, null, 2) },
+    ],
+  };
+}
+
 /**
  * `probe_endpoint` — actively probe ONE live TLS/SSH endpoint the caller OWNS for
  * post-quantum readiness. This is the ONLY MCP tool that opens a network socket;
@@ -1454,33 +1482,7 @@ const probeEndpointTool: ToolDefinition = {
       qprobe.runProbe({ targets: [parsed], mode, attest: { iOwnThis: true }, timeoutMs }),
     );
     if (!probed.ok) return probed.result;
-    const { reports, findings, inventory } = probed.value;
-    const lines: string[] = [];
-    let unreachable = 0;
-    for (const r of reports) {
-      lines.push(`${r.target.host}:${r.target.port} [${r.mode}]`);
-      const err = r.ssh?.error ?? r.tls?.error ?? r.hybrid?.error;
-      if (err && r.findings.length === 0) {
-        unreachable++;
-        // Do NOT let an unreachable/errored endpoint read as a clean 100/100.
-        lines.push(`  ⚠ probe error: ${err} — endpoint NOT assessed (not a clean result)`);
-      }
-      for (const p of r.positives) lines.push(`  ✓ ${p}`);
-      for (const f of r.findings) lines.push(`  [${f.severity}] ${f.title} — ${f.message}`);
-    }
-    const note =
-      unreachable > 0
-        ? " — NOTE: an endpoint could not be reached/handshaken, so this is NOT a clean bill of health"
-        : "";
-    lines.push(
-      `\n${findings.length} finding${findings.length === 1 ? "" : "s"} · ${inventory.hndlCount} HNDL-exposed · readiness ${inventory.readinessScore}/100${note}`,
-    );
-    return {
-      content: [
-        { type: "text", text: lines.join("\n") },
-        { type: "text", text: JSON.stringify({ findings, inventory }, null, 2) },
-      ],
-    };
+    return formatProbeResult(probed.value);
   },
 };
 
@@ -1533,6 +1535,7 @@ export const CORE_VERSION = VERSION;
 
 /** Exposed for tests and advanced callers. */
 export const __test = {
+  formatProbeResult,
   normalizeAlgorithm,
   summarizeScan,
   staticHybridAdvice,

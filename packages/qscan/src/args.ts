@@ -664,7 +664,7 @@ function asProvider(value: string): LlmProvider {
 
 /** Validate/normalize a non-negative integer flag value. */
 export function asInt(value: string, flag: string): number {
-  if (!/^\d+$/.test(value)) {
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
     throw new ArgError(`invalid ${flag} "${value}" (expected a non-negative integer)`);
   }
   return Number.parseInt(value, 10);

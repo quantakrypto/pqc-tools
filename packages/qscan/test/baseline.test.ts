@@ -28,7 +28,8 @@ import {
   readBaseline,
   writeBaseline,
 } from "../src/baseline.js";
-import { makeFinding } from "./helpers.js";
+import { EXIT, runQscan } from "../src/index.js";
+import { makeFinding, makeResult } from "./helpers.js";
 
 test("fingerprint is a stable full sha-256 hex string from core", () => {
   const f = makeFinding();
@@ -168,6 +169,63 @@ test("readBaseline rejects missing files and bad JSON (strict adapter)", async (
     const wrongShape = join(dir, "wrong.json");
     await writeFile(wrongShape, JSON.stringify({ version: 1 }), "utf8");
     await assert.rejects(() => readBaseline(wrongShape), /missing a string "fingerprints" array/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Set adapter retains v2 counts from core and limits a plain Set to one occurrence", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "qscan-baseline-"));
+  try {
+    const file = join(dir, "baseline.json");
+    const first = makeFinding();
+    const second = makeFinding({ location: { ...first.location, line: 20 } });
+    const third = makeFinding({ location: { ...first.location, line: 30 } });
+    await coreSaveBaseline(file, [first, second]);
+    const accepted = await readBaseline(file);
+    assert.ok(accepted instanceof Set);
+    assert.deepEqual(applyBaseline([first, second, third], accepted).kept, [third]);
+    assert.deepEqual(applyBaseline([first, second, third], new Set(accepted)).kept, [
+      second,
+      third,
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the severity gate reopens for a new advisory or an extra occurrence", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "qscan-baseline-"));
+  try {
+    const baseline = join(dir, "baseline.json");
+    const source = makeFinding();
+    const accepted = makeFinding({
+      ruleId: "dep-advisory",
+      advisory: { package: "alpha", id: "A" },
+      location: { file: "package-lock.json", line: 1 },
+      severity: "low",
+    });
+    const fresh = {
+      ...accepted,
+      advisory: { package: "beta", id: "B" },
+      severity: "critical" as const,
+    };
+    const repeated = [source, source, accepted];
+    await coreSaveBaseline(baseline, repeated);
+    const scan = (...extra: (typeof source)[]) =>
+      runQscan(
+        { path: dir, baseline },
+        {
+          scanFn: async () => makeResult([...repeated, ...extra]),
+        },
+      );
+    assert.equal((await scan()).exitCode, EXIT.OK);
+    for (const f of [fresh, source]) {
+      const run = await scan(f);
+      assert.equal(run.exitCode, EXIT.FINDINGS);
+      assert.deepEqual(run.result.findings, [f]);
+      assert.deepEqual(run.suppressed, repeated);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

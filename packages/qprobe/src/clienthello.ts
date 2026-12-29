@@ -2,13 +2,13 @@
  * Minimal, hand-rolled TLS 1.3 ClientHello builder + ServerHello/HelloRetryRequest
  * parser — just enough to detect whether a server supports the post-quantum hybrid
  * key-exchange group X25519MLKEM768 (codepoint 0x11EC, registered by
- * draft-ietf-tls-ecdhe-mlkem). Node's bundled OpenSSL does not offer this group, so it cannot
+ * RFC 10024). Node's bundled OpenSSL does not offer this group, so it cannot
  * be detected through `node:tls`; we advertise it in a raw ClientHello and read the
  * group the server selects.
  *
  * We advertise `supported_groups = [X25519MLKEM768, x25519, …]` AND send a
  * WELL-FORMED X25519MLKEM768 key_share (`ML-KEM-768.ek (1184) || X25519.pk (32)`,
- * per draft-ietf-tls-ecdhe-mlkem) alongside an x25519 share. A supporting server
+ * per RFC 10024) alongside an x25519 share. A supporting server
  * then selects 0x11EC DIRECTLY in its ServerHello (we read the selected group) —
  * this catches servers that support-but-don't-*prefer* the hybrid group, which the
  * older HelloRetryRequest-only inference missed. The ML-KEM ek is well-formed but
@@ -116,7 +116,7 @@ export function buildClientHello(opts: {
   // key_share: send a REAL X25519 public plus a WELL-FORMED X25519MLKEM768 hybrid
   // share, so a server that supports the hybrid group can select it DIRECTLY (not
   // only via a HelloRetryRequest). For X25519MLKEM768 the client share is
-  // `ML-KEM-768.ek (1184) || X25519.pk (32)` (draft-ietf-tls-ecdhe-mlkem). We never
+  // `ML-KEM-768.ek (1184) || X25519.pk (32)` (RFC 10024). We never
   // complete the handshake, so the ML-KEM secret is neither computed nor needed.
   void keyShareGroup; // retained for API compat; the share set is now fixed
   const x25519Pub = x25519RawPublic();

@@ -56,7 +56,17 @@ npx @quantakrypto/qprobe --owned-hosts hosts.txt api.example.com:8443 --json
 | `--timeout <ms>` | Per-connection timeout (default: 8000). |
 | `--format <human\|json\|sarif\|cbom>` | Output format (default: human). `--json` / `--sarif` / `--cbom` are aliases. SARIF 2.1.0 and CycloneDX 1.6 CBOM are the **same formats qScan emits**. |
 
-Exit codes mirror qScan: `0` clean, `1` findings, `2` error / not authorized.
+### Reading the result
+
+Check `probeComplete` before using the readiness score. Both `runProbe()` and the JSON report set it to `true` only when the primary TLS negotiation or SSH key-exchange inspection succeeded for every target. The separate hybrid check can still be inconclusive. In JSON, inspect `endpoints[].complete` for each primary check and `endpoints[].hybrid.error` for hybrid coverage.
+
+If any primary check fails, the report retains the available findings, sets `probeComplete` to `false`, and returns `inventory.readinessScore` as `null` with `inventory.readinessStatus` set to `"unknown"`. The CLI exits with code `2` even if another endpoint produced findings. Check the exit code when consuming SARIF or CBOM, where an empty results list alone cannot establish coverage.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | All primary checks completed and there were no findings. |
+| `1` | All primary checks completed and there were findings. |
+| `2` | A primary check failed, authorization was missing or another error occurred. |
 
 ## Example
 

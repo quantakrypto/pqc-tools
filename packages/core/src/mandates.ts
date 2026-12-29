@@ -3,7 +3,7 @@
  *
  * `CryptoPolicy` (policy.ts) classifies findings by algorithm family but is
  * date-blind. A mandate adds the missing dimension: named clauses with an effective
- * DATE ("CNSA 2.0 disallows classical public-key crypto after 2033"). The evaluator
+ * DATE ("CNSA 2.0 disallows classical public-key crypto after 2031"). The evaluator
  * compares each finding's algorithm against the selected mandates and today's date,
  * so a finding on a prohibited family reads as `due` (every deadline still ahead),
  * `deprecated` (the DEPRECATE deadline has passed — a warning), or `violation` (the
@@ -59,9 +59,8 @@ const PROHIBITED_FAMILIES: readonly AlgorithmFamily[] = CLASSICAL_PUBLIC_KEY.fil
  * Effective dates derived from the standards source of truth, so a quarterly
  * standards update moves the mandate deadlines automatically (test/standards.test.ts
  * asserts they agree). Each regime uses its OWN dated timeline: NIST IR 8547
- * disallows after 2035, while CNSA 2.0 sets its general exclusive-use milestone
- * at 2033 (both deprecate after 2030) — so the two mandates carry different
- * disallow years rather than sharing one.
+ * disallows after 2035. The CNSA 2.0 gate uses the 2030 equipment phase-out
+ * as a warning and the 2031 general NSS use deadline for enforcement.
  *
  * Boundary choice: "deprecate AFTER 2030" leaves the whole stated year permitted,
  * so each clause takes effect on the LAST day of its year (`YYYY-12-31`) —
@@ -69,7 +68,7 @@ const PROHIBITED_FAMILIES: readonly AlgorithmFamily[] = CLASSICAL_PUBLIC_KEY.fil
  * year early.
  */
 const IR8547 = PQC_STANDARDS.transitionTimeline; // 2030 deprecate / 2035 disallow
-const CNSA = PQC_STANDARDS.cnsaTimeline; // 2030 deprecate / 2033 disallow
+const CNSA = PQC_STANDARDS.cnsaTimeline; // 2030 deprecate / 2031 disallow
 const NIST_DEPRECATE_EFFECTIVE = `${IR8547.deprecateAfter}-12-31`;
 const NIST_DISALLOW_EFFECTIVE = `${IR8547.disallowAfter}-12-31`;
 const CNSA_DEPRECATE_EFFECTIVE = `${CNSA.deprecateAfter}-12-31`;
@@ -107,22 +106,22 @@ export const MANDATES: Record<string, Mandate> = {
     id: "cnsa-2.0",
     name: "CNSA 2.0",
     authority: "NSA",
-    citation: "NSA Commercial National Security Algorithm Suite 2.0 (CNSA 2.0)",
-    asOf: "2026-07",
+    citation: CNSA.source,
+    asOf: CNSA.asOf,
     rules: [
       {
         clause: `CNSA 2.0 — deprecate classical PKC after ${CNSA.deprecateAfter}`,
         tier: "deprecate",
         prohibits: [...PROHIBITED_FAMILIES],
         effective: CNSA_DEPRECATE_EFFECTIVE,
-        note: `Classical public-key cryptography deprecated (${CNSA.deprecateAfter}: software/firmware signing exclusive-use); systems should use CNSA 2.0 PQC.`,
+        note: `By the end of ${CNSA.deprecateAfter}, phase out NSS equipment and services that cannot support CNSA 2.0 unless an exception applies.`,
       },
       {
         clause: `CNSA 2.0 — disallow classical PKC after ${CNSA.disallowAfter}`,
         tier: "disallow",
         prohibits: [...PROHIBITED_FAMILIES],
         effective: CNSA_DISALLOW_EFFECTIVE,
-        note: `Classical public-key cryptography disallowed (${CNSA.disallowAfter}: general NSS exclusive-use milestone); the migration must be complete.`,
+        note: `NSS must use CNSA 2.0 by the end of ${CNSA.disallowAfter} unless an exception applies.`,
       },
     ],
   },
@@ -131,14 +130,14 @@ export const MANDATES: Record<string, Mandate> = {
     name: "NIST IR 8547",
     authority: "NIST",
     citation: "NIST IR 8547 (Transition to Post-Quantum Cryptography Standards)",
-    asOf: "2026-07",
+    asOf: IR8547.asOf,
     rules: [
       {
         clause: `NIST IR 8547 — deprecate classical PKC after ${IR8547.deprecateAfter}`,
         tier: "deprecate",
         prohibits: [...PROHIBITED_FAMILIES],
         effective: NIST_DEPRECATE_EFFECTIVE,
-        note: `112-bit-security classical public-key algorithms deprecated after ${IR8547.deprecateAfter}.`,
+        note: `Quantum-vulnerable public-key algorithms deprecated after ${IR8547.deprecateAfter}.`,
       },
       {
         clause: `NIST IR 8547 — disallow classical PKC after ${IR8547.disallowAfter}`,
@@ -449,9 +448,25 @@ export function mandateGateFails(ev: MandateEvaluation, opts: MandateGateOptions
   const gated = ev.findings.filter((v) => !v.acknowledged);
   if (opts.failNow) return gated.length > 0;
   if (opts.leadMonths !== undefined) {
-    return gated.some(
-      (v) => v.monthsUntilDisallow !== null && v.monthsUntilDisallow <= opts.leadMonths!,
-    );
+    const lead = opts.leadMonths;
+    if (!Number.isSafeInteger(lead) || lead < 0)
+      throw new RangeError("leadMonths must be a non-negative integer");
+    // Subtract whole calendar months from the deadline. Clamp the day when
+    // the resulting month is shorter (e.g. December 31 minus one month).
+    const today = new Date(ev.now);
+    return gated.some((v) => {
+      if (!v.disallowEffective) return false;
+      const deadline = new Date(v.disallowEffective);
+      const months =
+        12 * (deadline.getUTCFullYear() - today.getUTCFullYear()) +
+        deadline.getUTCMonth() -
+        today.getUTCMonth();
+      if (months !== lead) return months < lead;
+      const last = new Date(
+        Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0),
+      ).getUTCDate();
+      return today.getUTCDate() >= Math.min(deadline.getUTCDate(), last);
+    });
   }
   return false;
 }

@@ -110,14 +110,7 @@ The migration policy the project declares it is measured against.
 | `transitionDeadline` | string \| null | An operator-declared migration deadline (ISO date / year), or `null`. |
 | `citation` | string | Citation for the deadlines. |
 
-By default the emitter fills the deadlines from the NIST IR 8547 transition timeline
-(deprecate after 2030, disallow after 2035). Supplying a crypto policy
-(`--policy <file>`, the same file `--format evidence` accepts) re-labels `source` as
-`operator-declared` and overlays the policy's `transitionDeadline`. CNSA 2.0
-national-security milestones (2030 / 2033) are a valid operator-declared choice —
-and the `--mandate cnsa-2.0` gate encodes CNSA's own 2030-deprecate / 2033-disallow
-timeline (distinct from IR 8547's 2035), so the manifest and the gate agree on CNSA
-if you declare 2033.
+The default manifest uses the NIST IR 8547 timeline (deprecation after 2030, disallowance after 2035). Supplying `--policy <file>` sets `source` to `operator-declared` and overlays the policy's `transitionDeadline`. To reflect the general CNSA 2.0 use deadline in the manifest, declare December 31, 2031. The `--mandate cnsa-2.0` gate separately uses the 2030 phase-out and 2031 use milestones.
 
 ## 7. How to consume it (agents / CI)
 

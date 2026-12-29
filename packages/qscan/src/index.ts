@@ -25,6 +25,7 @@ import {
   findingScope,
   HNDL_FILENAME,
   loadHndlMap,
+  loadBaseline,
   parseCryptoPolicy,
   evaluateMandates,
   mandateGateFails,
@@ -53,7 +54,7 @@ import type { MandateEvaluation } from "@quantakrypto/core";
 import { commandSigner } from "./sign.js";
 import { repoHeadRequest } from "./provenance-net.js";
 
-import { applyBaseline, readBaseline, saveBaseline } from "./baseline.js";
+import { applyBaseline, saveBaseline } from "./baseline.js";
 import { defaultOptions, meetsThreshold } from "./args.js";
 import type { QscanOptions } from "./args.js";
 import { renderCbom, renderHuman, renderJson, renderSarif, renderVex } from "./report.js";
@@ -244,7 +245,12 @@ export async function runQscan(
     const extra = [...advisories.findings, ...provenance.findings];
     if (extra.length > 0) {
       result.findings = [...result.findings, ...extra].sort(compareFindings);
-      result.inventory = buildInventory(result.findings);
+      // Preserve assets detected independently of findings. buildInventory
+      // derives the vulnerable assets from the combined findings exactly once.
+      const independent = result.inventory.assets?.filter(
+        (a) => a.posture !== "quantum-vulnerable",
+      );
+      result.inventory = buildInventory(result.findings, independent);
     }
     auditDiagnostics = [...advisories.diagnostics, ...provenance.diagnostics];
   }
@@ -263,15 +269,15 @@ export async function runQscan(
 
   // --baseline: suppress previously-accepted findings.
   //
-  // The explicit `--baseline <path>` is read STRICTLY via `readBaseline`: a
+  // The explicit `--baseline <path>` is read in strict mode: a
   // missing or malformed file is an error (surfaced by the CLI as exit 2), not
   // silently treated as an empty baseline. Using core's tolerant `loadBaseline`
   // here would let a typo'd path (`--baseline typo.json`) suppress nothing and
   // still exit 0 — a CI footgun where a broken baseline reads as "all clear".
   let suppressed: Finding[] = [];
   if (options.baseline) {
-    const fingerprints = await readBaseline(options.baseline);
-    const split = applyBaseline(result.findings, fingerprints);
+    const baseline = await loadBaseline(options.baseline, { strict: true });
+    const split = applyBaseline(result.findings, baseline);
     result.findings = split.kept;
     suppressed = split.suppressed;
   }
@@ -338,7 +344,7 @@ export async function runQscan(
         suppressed,
         report: triaged.preflight,
         ...(auditDiagnostics ? { auditDiagnostics } : {}),
-        exitCode: EXIT.OK,
+        exitCode,
       };
     }
   }
@@ -500,7 +506,7 @@ export async function runHndlInit(
 
   const content = scaffoldHndlYaml(result.findings);
   const target = resolveHndlTarget(options.path);
-  let exists = false;
+  let exists: boolean;
   try {
     await stat(target);
     exists = true;

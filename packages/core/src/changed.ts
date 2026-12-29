@@ -22,13 +22,9 @@ async function git(cwd: string, args: string[]): Promise<string | null> {
   }
 }
 
-/** Split git output into trimmed, non-empty, POSIX-relative path lines. */
-function toLines(stdout: string | null): string[] {
-  if (!stdout) return [];
-  return stdout
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
+/** Git's -z disables quoting and preserves whitespace and newlines inside paths. */
+function paths(stdout: string | null): string[] {
+  return stdout ? stdout.split("\0").filter(Boolean) : [];
 }
 
 /**
@@ -48,6 +44,7 @@ export async function changedFiles(root: string, since?: string): Promise<string
   if (inside === null || inside.trim() !== "true") return [];
 
   const out = new Set<string>();
+  const diffArgs = ["diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR"];
 
   // `--relative` makes git emit paths relative to `root` (the scan cwd) rather
   // than repo-root-relative, so `scan()` can join them against a sub-directory
@@ -56,34 +53,20 @@ export async function changedFiles(root: string, since?: string): Promise<string
     // A `git diff` against `since` returns null ONLY when the command failed —
     // almost always an unknown ref/range (a typo like `--since maiin`). Surface
     // it instead of silently scanning just the uncommitted files and passing CI.
-    const diff = await git(root, [
-      "diff",
-      "--name-only",
-      "--relative",
-      "--diff-filter=ACMR",
-      since,
-    ]);
+    const diff = await git(root, [...diffArgs, since]);
     if (diff === null) {
       throw new Error(`--since: git could not diff against "${since}" (unknown ref or range).`);
     }
-    for (const f of toLines(diff)) out.add(f);
+    for (const f of paths(diff)) out.add(f);
   }
 
   // Always include local uncommitted edits (staged + unstaged), filtered to ACMR.
-  for (const f of toLines(
-    await git(root, ["diff", "--name-only", "--relative", "--diff-filter=ACMR"]),
-  )) {
-    out.add(f);
-  }
-  for (const f of toLines(
-    await git(root, ["diff", "--name-only", "--relative", "--diff-filter=ACMR", "--cached"]),
-  )) {
-    out.add(f);
-  }
+  for (const f of paths(await git(root, diffArgs))) out.add(f);
+  for (const f of paths(await git(root, [...diffArgs, "--cached"]))) out.add(f);
 
   // Untracked (but not ignored) files.
-  for (const f of toLines(
-    await git(root, ["ls-files", "--others", "--exclude-standard", "--", "."]),
+  for (const f of paths(
+    await git(root, ["ls-files", "-z", "--others", "--exclude-standard", "--", "."]),
   )) {
     out.add(f);
   }

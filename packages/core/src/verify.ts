@@ -6,46 +6,36 @@
  * "the finding is gone" means.
  */
 import type { Finding } from "./types.js";
+import { ANALYZABLE_SOURCE_EXTENSIONS, isAnalyzableSource } from "./detect-utils.js";
 import { detectFile, detectors } from "./scan.js";
+
+const LANGUAGE_ALIASES = new Map([
+  ["javascript", ".js"],
+  ["typescript", ".ts"],
+  ["python", ".py"],
+  ["golang", ".go"],
+  ["kotlin", ".kt"],
+  ["csharp", ".cs"],
+  ["c#", ".cs"],
+  ["dotnet", ".cs"],
+  ["rust", ".rs"],
+  ["ruby", ".rb"],
+  ["c++", ".cpp"],
+  ["elixir", ".ex"],
+  ["objective-c", ".m"],
+  ["objectivec", ".m"],
+  ["objc", ".m"],
+  ["solidity", ".sol"],
+]);
 
 /**
  * Map a language name (or a bare extension) to a source extension whose
  * detectors we run. Returns null for languages the scanner does not analyze.
  */
 export function languageToExtension(language: string): string | null {
-  const l = language.trim().toLowerCase().replace(/^\./, "");
-  const map: Record<string, string> = {
-    js: ".js",
-    javascript: ".js",
-    jsx: ".jsx",
-    ts: ".ts",
-    typescript: ".ts",
-    tsx: ".tsx",
-    mjs: ".mjs",
-    cjs: ".cjs",
-    py: ".py",
-    python: ".py",
-    go: ".go",
-    golang: ".go",
-    java: ".java",
-    kotlin: ".kt",
-    kt: ".kt",
-    cs: ".cs",
-    csharp: ".cs",
-    "c#": ".cs",
-    dotnet: ".cs",
-    rs: ".rs",
-    rust: ".rs",
-    rb: ".rb",
-    ruby: ".rb",
-    c: ".c",
-    "c++": ".cpp",
-    cpp: ".cpp",
-    cc: ".cc",
-    h: ".h",
-    hpp: ".hpp",
-  };
-  return map[l] ?? null;
+  const name = language.trim().toLowerCase().replace(/^\./, "");
+  const ext = LANGUAGE_ALIASES.get(name) ?? `.${name}`;
+  return ANALYZABLE_SOURCE_EXTENSIONS.includes(ext) ? ext : null;
 }
 
 /** Result of {@link verifyFix}: the findings that remain, and whether the
@@ -75,8 +65,7 @@ export function verifyFix(
   } else {
     return { supported: false, findings: [] };
   }
-  const dotExt = name.replace(/^.*(\.[^.]+)$/, "$1");
-  const supported = languageToExtension(dotExt) !== null;
+  const supported = isAnalyzableSource(name);
   const findings = detectFile(name, code, detectors, { source: true, config: true, deps: true });
   return { supported, findings };
 }

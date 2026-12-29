@@ -80,11 +80,11 @@ Scan a file or directory for quantum-vulnerable cryptography.
 }
 ```
 
-Returns a readiness summary (or the raw `ScanResult` JSON when `format: "json"`).
+The default summary warns when the scan found no supported source files. With `format: "json"`, check `analyzedFiles` for source coverage. JSON omits snippets from findings marked sensitive. Other findings can include source text.
 
 ### `inventory_crypto`
 
-Produce a 0–100 readiness score plus counts by algorithm, category, and severity.
+The first content block summarizes readiness and finding counts by algorithm, category and severity. The second contains the same JSON inventory returned by `scan_path`. Its `assets` include algorithms that generated no findings. Distinct groups such as `X25519Kyber768`, `SecP256r1MLKEM768` and `X25519MLKEM768` have separate entries and counts.
 
 ```json
 {
@@ -93,6 +93,10 @@ Produce a 0–100 readiness score plus counts by algorithm, category, and severi
   "required": ["path"]
 }
 ```
+
+### `probe_endpoint`
+
+For an authorized endpoint, the first content block summarizes the result. The second contains JSON with `probeComplete`, `findings` and `inventory`. If the primary TLS or SSH check fails, `probeComplete` is `false`, `inventory.readinessScore` is `null` and `inventory.readinessStatus` is `"unknown"`. An empty findings list alone cannot confirm a successful check. See [qProbe](../qprobe/README.md#reading-the-result) for the scope of the primary check.
 
 ### `explain_finding`
 
@@ -157,9 +161,8 @@ fixed that the scanner still flags.
   like `scan_path` over HTTP. `{ path }`.
 - **`get_fix_examples`** — before/after migration code for a classical
   `algorithm` (or a finding's `ruleId`). No filesystem access.
-- **`verify_fix`** — run the detectors over a `code` snippet (plus `language` or
-  `filename`) and report any classical crypto that remains. The agent's
-  fix-confirmation loop. No filesystem access.
+- **`verify_fix`** runs the detectors on `code`. A supplied `filename` takes precedence and must use a supported source extension. Use `language` for aliases such as `javascript`. An unsupported filename with no findings leaves the fix unverified.
+- **`apply_verified_patch`** checks a proposed full-file edit in memory. Pass the current `finding`, `originalContent` and `newContent`. The target must identify a single occurrence in the original. Approval requires clearing its rule, introducing no new findings or additional occurrences, and satisfying the patch policy and size limits. Review the diff before writing it. The tool never writes the file.
 - **`check_dependency`** — look a package `name` (+ `ecosystem`, default npm) up
   in the vulnerable-dependency database. No filesystem access.
 - **`score_delta`** — readiness-score / HNDL change between two finding sets

@@ -7,11 +7,12 @@
  *
  * Two gates, both must pass:
  *   1. patch-policy   — the patch may only touch sanctioned files.
- *   2. verify_fix     — the patched content clears the target finding, adds no
- *                       new finding type, and nets fewer findings than before.
+ *   2. verify_fix     — the target exists in the original, the patch clears
+ *                       its rule, and every remaining occurrence pre-existed.
  */
 import type { Finding } from "./types.js";
 import type { Patch } from "./agent-types.js";
+import { applyBaseline, baselineFromFindings } from "./baseline.js";
 import { checkPatchPolicy } from "./patch-policy.js";
 import type { PolicyContext } from "./patch-policy.js";
 import { verifyFix } from "./verify.js";
@@ -40,9 +41,21 @@ export interface RemediateOptions {
 
 /** True when `after` is a strict improvement over `before` for `finding`. */
 function passesVerify(before: Finding[], after: Finding[], finding: Finding): boolean {
-  const targetGone = !after.some((x) => x.ruleId === finding.ruleId);
-  const noNewRuleTypes = after.every((x) => before.some((b) => b.ruleId === x.ruleId));
-  return targetGone && noNewRuleTypes && after.length < before.length;
+  // MCP callers may omit coordinates. Only accept a partial reference if it
+  // resolves to one occurrence in the current file.
+  const loc = finding.location;
+  const targets = before.filter(
+    (f) =>
+      f.ruleId === finding.ruleId &&
+      f.location.file === loc.file &&
+      (loc.line === undefined || loc.line === f.location.line) &&
+      (loc.column === undefined || loc.column === f.location.column) &&
+      (loc.snippet === undefined || loc.snippet === f.location.snippet),
+  );
+  if (targets.length !== 1 || after.some((f) => f.ruleId === finding.ruleId)) return false;
+  // The baseline accounts for repeated identical findings and tolerates line
+  // shifts. A smaller total alone could mask a new instance of an existing rule.
+  return applyBaseline(after, baselineFromFindings(before)).newFindings.length === 0;
 }
 
 /**
@@ -148,7 +161,11 @@ export async function remediateFindings(
     }
     const before = verifyFix(content, { filename: finding.location.file }).findings;
     const after = verifyFix(patch.newContent, { filename: patch.path }).findings;
-    if (!passesVerify(before, after, finding)) {
+    if (
+      patch.path !== finding.location.file ||
+      patch.ruleId !== finding.ruleId ||
+      !passesVerify(before, after, finding)
+    ) {
       rejected.push({ finding, reason: "patch did not pass the verify_fix gate" });
       continue;
     }

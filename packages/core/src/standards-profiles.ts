@@ -59,13 +59,13 @@ export const STANDARDS_PROFILES: Readonly<Record<string, StandardsProfile>> = {
     paramSets: { kem: "ML-KEM-768 (FIPS 203)", signature: "ML-DSA-65 (FIPS 204)" },
     hybridStance: "recommended",
     hybridGuidance:
-      "Hybrid key establishment (e.g. X25519MLKEM768) is permitted and recommended during the transition; pure ML-KEM is also acceptable (SP 800-227 / IR 8547).",
+      "This profile recommends hybrid key establishment during transition where the protocol permits it. NIST SP 800-227 covers both ML-KEM and approved multi-algorithm approaches.",
     // Derived from the single source of truth so the profile can never drift from
     // the `nist-ir-8547` mandate gate (the standards drift test asserts this).
     deprecateAfter: PQC_STANDARDS.transitionTimeline.deprecateAfter,
     disallowAfter: PQC_STANDARDS.transitionTimeline.disallowAfter,
     citation: "NIST IR 8547 + FIPS 203/204/205",
-    asOf: "2026-07",
+    asOf: PQC_STANDARDS.transitionTimeline.asOf,
   },
   "cnsa-2.0": {
     id: "cnsa-2.0",
@@ -74,14 +74,14 @@ export const STANDARDS_PROFILES: Readonly<Record<string, StandardsProfile>> = {
     paramSets: { kem: "ML-KEM-1024 (FIPS 203)", signature: "ML-DSA-87 (FIPS 204)" },
     hybridStance: "optional",
     hybridGuidance:
-      "CNSA 2.0 targets pure PQC and does not require hybrids; if a hybrid TLS group is used, it must be SecP384r1MLKEM1024 — X25519MLKEM768's ML-KEM-768 component is sub-CNSA.",
-    // CNSA 2.0 carries its OWN exclusive-use milestones (2030 software/firmware
-    // signing, 2033 general NSS) — NOT IR 8547's 2035. Derived from the single
+      "CNSA 2.0 requires ML-KEM-1024 for key establishment. Confirm protocol approval before using any hybrid group, including SecP384r1MLKEM1024.",
+    // CNSA 2.0 carries its OWN milestones (2030 phase-out,
+    // 2031 general NSS use) — NOT IR 8547's 2035. Derived from the single
     // source so `--profile cnsa-2.0` and `--mandate cnsa-2.0` always agree.
     deprecateAfter: PQC_STANDARDS.cnsaTimeline.deprecateAfter,
     disallowAfter: PQC_STANDARDS.cnsaTimeline.disallowAfter,
-    citation: "NSA CNSA 2.0 (2030 deprecate / 2033 disallow exclusive-use milestones)",
-    asOf: "2026-07",
+    citation: PQC_STANDARDS.cnsaTimeline.source,
+    asOf: PQC_STANDARDS.cnsaTimeline.asOf,
   },
   "bsi-tr-02102": {
     id: "bsi-tr-02102",

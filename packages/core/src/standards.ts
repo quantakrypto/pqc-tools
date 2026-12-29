@@ -46,7 +46,7 @@ export interface PqcStandards {
   };
 
   /**
-   * CNSA 2.0 security tiers → the KEM / signature parameter sets. These MUST
+   * Commercial (3) and CNSA 2.0 (5) KEM / signature parameter sets. These MUST
    * mirror `remediation.TIER_PARAMS`; the drift test asserts they stay identical.
    */
   readonly cnsa: {
@@ -71,15 +71,14 @@ export interface PqcStandards {
 
   /**
    * CNSA 2.0's OWN migration milestones — distinct from the IR 8547 timeline
-   * above. CNSA 2.0 sets exclusive-use dates per system class; the `cnsa-2.0`
-   * mandate encodes the earliest hard milestone as `deprecate` and the general
-   * exclusive-use milestone as `disallow`. Kept separate so the two mandates
+   * above. The `cnsa-2.0` family gate models the phase-out of unsupported
+   * equipment as `deprecate` and general NSS use as `disallow`. Kept separate so the two mandates
    * ({@link MANDATES}) each derive from their own dated source.
    */
   readonly cnsaTimeline: {
-    /** Year after which classical PKC is deprecated (2030: software/firmware signing exclusive). */
+    /** Deadline to phase out NSS equipment and services lacking CNSA 2.0 support. */
     readonly deprecateAfter: number;
-    /** Year after which it is disallowed (2033: general NSS exclusive use). */
+    /** General NSS use deadline, subject to exceptions. */
     readonly disallowAfter: number;
     readonly source: string;
     readonly asOf: string;
@@ -97,33 +96,33 @@ export interface PqcStandards {
  * runtime remediation constants aligned with it.
  */
 export const PQC_STANDARDS: PqcStandards = {
-  lastReviewed: "2026-07-19",
-  nextReview: "2026-10-19",
+  lastReviewed: "2026-12-29",
+  nextReview: "2027-03-29",
   reviewIntervalMonths: 3,
 
   fips: {
     mlKem: {
       summary: "ML-KEM (Kyber) key encapsulation — finalized August 2024.",
       source: "NIST FIPS 203",
-      asOf: "2026-07",
+      asOf: "2026-12",
     },
     mlDsa: {
       summary: "ML-DSA (Dilithium) lattice signatures — finalized August 2024.",
       source: "NIST FIPS 204",
-      asOf: "2026-07",
+      asOf: "2026-12",
     },
     slhDsa: {
       summary: "SLH-DSA (SPHINCS+) stateless hash-based signatures — finalized August 2024.",
       source: "NIST FIPS 205",
-      asOf: "2026-07",
+      asOf: "2026-12",
     },
   },
 
   cnsa: {
     category3: { kem: "ML-KEM-768 (FIPS 203)", signature: "ML-DSA-65 (FIPS 204)" },
     category5: { kem: "ML-KEM-1024 (FIPS 203)", signature: "ML-DSA-87 (FIPS 204)" },
-    source: "NSA CNSA 2.0 (national-security systems; 2030/2033 migration milestones)",
-    asOf: "2026-07",
+    source: "NIST FIPS 203/204 and NSA CNSA 2.0 (Category 5 for NSS)",
+    asOf: "2026-12",
   },
 
   statefulHbs: {
@@ -131,54 +130,59 @@ export const PQC_STANDARDS: PqcStandards = {
       "LMS/HSS and XMSS/XMSSMT stateful hash-based signatures (incl. the SHAKE256 and " +
       "192-bit parameter sets) are approved for firmware/boot signing, but are STATEFUL.",
     source: "NIST SP 800-208",
-    asOf: "2026-07",
+    asOf: "2026-12",
   },
 
   transitionTimeline: {
     deprecateAfter: 2030,
     disallowAfter: 2035,
     source: "NIST IR 8547 (transition to post-quantum cryptography standards)",
-    asOf: "2026-07",
+    asOf: "2026-12",
   },
 
   cnsaTimeline: {
     deprecateAfter: 2030,
-    disallowAfter: 2033,
+    disallowAfter: 2031,
     source:
-      "NSA CNSA 2.0 (exclusive-use milestones: 2030 software/firmware signing, 2033 general NSS)",
-    asOf: "2026-07",
+      "NSA Commercial National Security Algorithm Suite 2.0 (CNSA 2.0) FAQ, October 2026 (CNSSP 15, 2030 phase-out and 2031 general NSS use)",
+    asOf: "2026-12",
   },
 
   emerging: [
     {
       summary:
-        "HQC — NIST's code-based backup KEM (selected March 2025; draft FIPS expected ~2026), a " +
+        "HQC — NIST's code-based backup KEM (selected March 2025), a " +
         "diversity hedge against ML-KEM's lattice assumption.",
       source: "NIST PQC (HQC selection)",
-      asOf: "2026-07",
+      asOf: "2026-12",
     },
     {
       summary: "FN-DSA / Falcon — compact lattice signatures.",
-      source: "NIST draft FIPS 206",
-      asOf: "2026-07",
+      source: "NIST FIPS 206 (in development)",
+      asOf: "2026-12",
     },
     {
       summary: "X-Wing — X25519 + ML-KEM-768 hybrid KEM for HPKE-style encryption.",
       source: "IETF draft-connolly-cfrg-xwing-kem",
-      asOf: "2026-07",
+      asOf: "2026-12",
     },
   ],
 
   hybrids: [
     {
-      summary: "X25519MLKEM768 — the default TLS 1.3 hybrid key-exchange group.",
-      source: "IETF draft-ietf-tls-ecdhe-mlkem",
-      asOf: "2026-07",
+      summary: "X25519MLKEM768 — TLS 1.3 hybrid group with ML-KEM-768.",
+      source: "IETF RFC 10024",
+      asOf: "2026-12",
     },
     {
-      summary: "SecP384r1MLKEM1024 — the Category-5 / CNSA hybrid key-exchange group.",
-      source: "IETF draft-ietf-tls-ecdhe-mlkem",
-      asOf: "2026-07",
+      summary: "SecP256r1MLKEM768 — TLS 1.3 hybrid group with ML-KEM-768.",
+      source: "IETF RFC 10024",
+      asOf: "2026-12",
+    },
+    {
+      summary: "SecP384r1MLKEM1024 — TLS 1.3 hybrid group with ML-KEM-1024.",
+      source: "IETF RFC 10024",
+      asOf: "2026-12",
     },
   ],
 };

@@ -63,8 +63,32 @@ const PQC: Pattern[] = [
   // reader most wants confirmed. Named separately from bare ML-KEM because the
   // classical half is the point.
   {
-    re: /\bX25519(?:ML)?KEM768\b|\bX25519_?KYBER768\b|\bsecp256r1mlkem768\b/gi,
+    re: /\bX25519MLKEM768\b/gi,
     algorithm: "X25519MLKEM768 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
+  {
+    re: /\bX25519KEM768\b/gi,
+    algorithm: "X25519KEM768 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
+  {
+    re: /\bX25519_?Kyber768\b/gi,
+    algorithm: "X25519Kyber768 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
+  {
+    re: /\bSecP256r1MLKEM768\b/gi,
+    algorithm: "SecP256r1MLKEM768 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
+  {
+    re: /\bSecP384r1MLKEM1024\b/gi,
+    algorithm: "SecP384r1MLKEM1024 (hybrid)",
     kind: "key-agreement",
     posture: "quantum-safe",
   },
@@ -225,7 +249,7 @@ export function inventoryFile(file: string, content: string): InventoryAsset[] {
       };
       entry.count += 1;
       if (entry.locations.length < MAX_LOCATIONS) {
-        entry.locations.push({ file, line: lineOf(content, start), snippet: m[0] });
+        entry.locations.push({ file, line: lineOf(content, start) });
       }
       byAlgorithm.set(p.algorithm, entry);
     }

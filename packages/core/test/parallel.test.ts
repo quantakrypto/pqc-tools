@@ -50,12 +50,23 @@ test("chunkByBytes never produces an empty chunk and handles a huge single file"
 });
 
 test("mergeChunkResults is deterministic regardless of chunk order", () => {
-  const c1 = { findings: [finding("b.ts", 2, "r2"), finding("a.ts", 1, "r1")], filesScanned: 2 };
-  const c2 = { findings: [finding("a.ts", 1, "r0")], filesScanned: 1 };
+  const c1 = {
+    findings: [finding("b.ts", 2, "r2"), finding("a.ts", 1, "r1")],
+    filesScanned: 2,
+    analyzedFiles: 2,
+    assets: [],
+  };
+  const c2 = {
+    findings: [finding("a.ts", 1, "r0")],
+    filesScanned: 1,
+    analyzedFiles: 1,
+    assets: [],
+  };
   const merged = mergeChunkResults([c1, c2]);
   const mergedReordered = mergeChunkResults([c2, c1]);
   assert.deepEqual(merged, mergedReordered);
   assert.equal(merged.filesScanned, 3);
+  assert.equal(merged.analyzedFiles, 3);
   // Sorted by file, then line, then ruleId.
   assert.deepEqual(
     merged.findings.map((f) => `${f.location.file}:${f.location.line}:${f.ruleId}`),
@@ -92,7 +103,7 @@ test("scanParallel enumerator filters explicit file lists (binary + exclude) lik
     await mkdir(path.join(dir, "skip"), { recursive: true });
     await writeFile(path.join(dir, "src", "a.ts"), "const e = crypto.createECDH('p256');\n");
     // A binary file and an excluded-dir file that BOTH carry crypto usage; the
-    // serial path drops them via filterExplicitFiles, so parallel must too.
+    // serial path drops them via walkFilesSized, so parallel must too.
     await writeFile(path.join(dir, "image.png"), "crypto.createECDH('p256');\n");
     await writeFile(path.join(dir, "skip", "c.ts"), "const e = crypto.createECDH('p256');\n");
 

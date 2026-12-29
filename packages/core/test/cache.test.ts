@@ -151,3 +151,26 @@ test("an incremental scan (files list) preserves cache entries for unvisited fil
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("cached findings follow each detector scope when turned on and back off", async (t) => {
+  const dir = await tmp();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cacheFile = join(dir, "cache.json");
+  for (const [scope, file, content, rule] of [
+    ["source", "app.ts", "crypto.createECDH('p256');", "node-crypto-ecdh"],
+    ["config", "tls.js", "const tls = { rejectUnauthorized: false };", "tls-reject-unauthorized"],
+    ["dependencies", "package.json", '{"dependencies":{"elliptic":"6.5.4"}}', "dep-vulnerable"],
+  ] as const) {
+    const root = join(dir, file);
+    await writeFile(root, content);
+    const disabled = { root, cacheFile, [scope]: false };
+    assert.deepEqual((await scan(disabled)).findings, []);
+    const warm = await scan({ root, cacheFile });
+    assert.ok(
+      warm.findings.some((f) => f.ruleId === rule),
+      scope,
+    );
+    assert.deepEqual(warm.findings, (await scan({ root })).findings);
+    assert.deepEqual((await scan(disabled)).findings, [], scope);
+  }
+});
