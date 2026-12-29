@@ -16,11 +16,11 @@ import { fileURLToPath } from "node:url";
 
 import type { Worker as NodeWorker } from "node:worker_threads";
 
-import type { Finding, ParallelScanOptions, ScanResult } from "./types.js";
+import type { Finding, InventoryAsset, ParallelScanOptions, ScanResult } from "./types.js";
 import { walkFilesSized } from "./walk.js";
-import { isAnalyzableSource } from "./detect-utils.js";
+import { mergeAssets } from "./inventory-scan.js";
 import { buildInventory } from "./inventory.js";
-import { compareFindings, filterExplicitFileList, scan } from "./scan.js";
+import { compareFindings, scan, scanWithFiles } from "./scan.js";
 import { AbortError, BudgetExceededError } from "./errors.js";
 import { VERSION } from "./version.js";
 
@@ -33,6 +33,9 @@ export interface ScanChunk {
 export interface ChunkResult {
   findings: Finding[];
   filesScanned: number;
+  analyzedFiles: number;
+  /** Assets detected independently of the findings. */
+  assets: InventoryAsset[];
   /** Files that couldn't be read in this chunk (optional; older workers omit it). */
   unreadable?: number;
   /** Files skipped as minified in this chunk (optional; older workers omit it). */
@@ -80,16 +83,21 @@ export function chunkByBytes(files: readonly SizedFile[], chunkBytes: number): S
 export function mergeChunkResults(results: readonly ChunkResult[]): ChunkResult {
   const findings: Finding[] = [];
   let filesScanned = 0;
+  let analyzedFiles = 0;
   let unreadable = 0;
   let skippedMinified = 0;
   for (const r of results) {
     for (const f of r.findings) findings.push(f);
     filesScanned += r.filesScanned;
+    analyzedFiles += r.analyzedFiles;
     unreadable += r.unreadable ?? 0;
     skippedMinified += r.skippedMinified ?? 0;
   }
   findings.sort(compareFindings);
-  return { findings, filesScanned, unreadable, skippedMinified };
+  // Results are indexed by chunk number so the first five examples are the
+  // same as in the serial scan, even if later chunks finish first.
+  const assets = mergeAssets(results.map((r) => r.assets));
+  return { findings, filesScanned, analyzedFiles, assets, unreadable, skippedMinified };
 }
 
 /** Resolve the worker count (>= 1). */
@@ -108,41 +116,6 @@ function shouldParallelize(options: ParallelScanOptions, files: SizedFile[]): bo
   const fileFloor = options.parallelFileThreshold ?? DEFAULT_PARALLEL_FILE_THRESHOLD;
   if (resolveConcurrency(options) <= 1) return false;
   return totalBytes >= byteFloor && files.length >= fileFloor;
-}
-
-/**
- * Enumerate the files to scan (relative POSIX paths + sizes), honouring an
- * explicit `files` list or the walker. Sizes power byte-balanced chunking.
- */
-async function enumerateFiles(options: ParallelScanOptions, baseDir: string): Promise<SizedFile[]> {
-  const sized: SizedFile[] = [];
-  if (options.files) {
-    // Explicit file list: the walker isn't involved, so stat each once here.
-    // Apply the SAME include/exclude/binary filtering the serial path uses via
-    // `filterExplicitFileList`, so `--parallel` is byte-for-byte identical to serial.
-    for (const rel of filterExplicitFileList(options.files, options)) {
-      let size = 0;
-      try {
-        size = (await stat(path.join(baseDir, ...rel.split("/")))).size;
-      } catch {
-        // Unreadable now; keep with size 0 (the worker read will skip if it's gone).
-      }
-      sized.push({ rel, size });
-    }
-    return sized;
-  }
-
-  // Directory walk: reuse the size the walker already stat'd while enforcing the
-  // size limit, so files are not stat'd a second time here (double-stat fix).
-  for await (const { rel, size } of walkFilesSized(options.root, {
-    include: options.include,
-    exclude: options.exclude,
-    noDefaultIgnores: options.noDefaultIgnores,
-    maxFileSize: options.maxFileSize,
-  })) {
-    sized.push({ rel, size });
-  }
-  return sized;
 }
 
 /**
@@ -180,7 +153,14 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
     return scan(options);
   }
 
-  const files = await enumerateFiles(options, baseDir);
+  const files: SizedFile[] = [];
+  let unreadable = 0;
+  for await (const file of walkFilesSized(options.root, options, () => {
+    unreadable += 1;
+  })) {
+    files.push(file);
+  }
+  const fallback = () => scanWithFiles(options, { files, unreadable });
 
   // Budget + cancellation parity with the serial path. The parallel path
   // enumerates upfront, so budgets are enforced against the whole file set
@@ -196,16 +176,16 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
     }
   }
 
-  if (!shouldParallelize(options, files)) {
+  if (files.length === 0 || !shouldParallelize(options, files)) {
     // In-process: reuse the exact serial path over the same file list.
-    return scan({ ...options, files: files.map((f) => f.rel) });
+    return fallback();
   }
 
   let WorkerCtor: typeof import("node:worker_threads").Worker;
   try {
     ({ Worker: WorkerCtor } = await import("node:worker_threads"));
   } catch {
-    return scan({ ...options, files: files.map((f) => f.rel) });
+    return fallback();
   }
 
   const chunks = chunkByBytes(files, options.chunkBytes ?? DEFAULT_CHUNK_BYTES);
@@ -238,26 +218,20 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
     // Cancellation / budget overflow must propagate, not silently degrade.
     if (err instanceof AbortError || err instanceof BudgetExceededError) throw err;
     // Any other worker failure → safe fallback to the serial path.
-    return scan({ ...options, files: files.map((f) => f.rel) });
+    return fallback();
   }
 
   const merged = mergeChunkResults(results);
-  const inventory = buildInventory(merged.findings);
+  const inventory = buildInventory(merged.findings, merged.assets);
   const finishedAt = new Date();
-
-  // Coverage: count analyzable-source files in the enumerated set. Computed from
-  // the file list (not per-worker) to avoid worker-boundary plumbing; on the
-  // parallel path this can include a minified analyzable file the workers
-  // skipped, but that is vanishingly rare and never under-reports coverage.
-  const analyzedFiles = files.reduce((n, f) => (isAnalyzableSource(f.rel) ? n + 1 : n), 0);
 
   return {
     root: options.root,
     findings: merged.findings,
     filesScanned: merged.filesScanned,
-    analyzedFiles,
+    analyzedFiles: merged.analyzedFiles,
     diagnostics: {
-      unreadable: merged.unreadable ?? 0,
+      unreadable: unreadable + (merged.unreadable ?? 0),
       skippedMinified: merged.skippedMinified ?? 0,
     },
     inventory,

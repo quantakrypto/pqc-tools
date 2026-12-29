@@ -79,3 +79,74 @@ test("scanParallel (worker path) tolerates an unreadable file mid-scan", async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("workers preserve independent inventory assets and count only analyzed files", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "qk-par-inventory-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = ["a.js", "b.js", "c.js", "minified.js", "missing.js"];
+  await writeFile(path.join(root, "a.js"), "const name = 'ML-KEM-768';\n" + pad);
+  await writeFile(
+    path.join(root, "b.js"),
+    "const name = 'AES-256'; crypto.createECDH('p256');\n" + pad,
+  );
+  await writeFile(path.join(root, "c.js"), "const name = 'ML-KEM-768';\n" + pad);
+  await writeFile(path.join(root, "minified.js"), "const x = 1;".repeat(300));
+  const serial = await scan({ root, files });
+  assert.equal(serial.analyzedFiles, 3);
+  assert.equal(serial.inventory.assets?.find((a) => a.algorithm === "ML-KEM")?.count, 2);
+  for (const opts of [{ concurrency: 1 }, FORCE]) {
+    const parallel = await scanParallel({ root, files, ...opts });
+    assert.deepEqual(parallel.inventory, serial.inventory);
+    assert.deepEqual(parallel.diagnostics, serial.diagnostics);
+    assert.equal(parallel.analyzedFiles, serial.analyzedFiles);
+    assert.equal(parallel.filesScanned, serial.filesScanned);
+  }
+});
+
+test("manifest and size filters match for walks, single-file roots, explicit files and workers", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "qk-par-lock-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = ["yarn.lock", "other.lock", "large.ts", "large.p12"];
+  await writeFile(path.join(root, "yarn.lock"), 'elliptic@^6.5.4:\n  version "6.5.4"\n');
+  for (const name of files.slice(1))
+    await writeFile(path.join(root, name), "crypto.createECDH('p256');");
+  const opts = { root, maxFileSize: 10 };
+  const serial = await scan(opts);
+  assert.equal(serial.filesScanned, 1);
+  assert.equal(serial.findings[0]?.ruleId, "dep-vulnerable");
+  for (const result of [
+    await scan({ ...opts, root: path.join(root, "yarn.lock") }),
+    await scan({ ...opts, files }),
+    await scanParallel(opts),
+    await scanParallel({ ...opts, files }),
+    await scanParallel({ ...opts, files, ...FORCE }),
+  ]) {
+    assert.equal(result.filesScanned, 1);
+    assert.deepEqual(result.findings, serial.findings);
+  }
+});
+
+test("scanMinified opts into generated filenames without admitting binary files", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "qk-par-generated-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const generated = ["a.generated.ts", "app.min.js", "x.bundle.js"];
+  const files = [...generated, "image.png"];
+  for (const name of files) await writeFile(path.join(root, name), "crypto.createECDH('p256');");
+  for (const scanMinified of [false, true]) {
+    const opts = { root, scanMinified };
+    for (const result of [
+      await scan(opts),
+      await scan({ ...opts, files }),
+      await scanParallel(opts),
+      await scanParallel({ ...opts, files, ...FORCE, chunkBytes: 1 }),
+    ]) {
+      assert.equal(result.filesScanned, scanMinified ? 3 : 0);
+      assert.deepEqual(
+        result.findings.map((f) => f.location.file),
+        scanMinified ? generated : [],
+      );
+    }
+    const single = await scan({ ...opts, root: path.join(root, "app.min.js") });
+    assert.equal(single.filesScanned, scanMinified ? 1 : 0);
+  }
+});

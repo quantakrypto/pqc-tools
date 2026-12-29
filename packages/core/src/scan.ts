@@ -14,15 +14,7 @@ import * as path from "node:path";
 
 import type { Detector, Finding, InventoryAsset, ScanOptions, ScanResult } from "./types.js";
 import { inventoryFile, mergeAssets } from "./inventory-scan.js";
-import {
-  walkFiles,
-  toPosix,
-  isBinaryPath,
-  isKeystorePath,
-  looksMinified,
-  matchesAny,
-  DEFAULT_MAX_FILE_SIZE,
-} from "./walk.js";
+import { walkFilesSized, isKeystorePath, looksMinified, type WalkedFile } from "./walk.js";
 import { isAnalyzableSource } from "./detect-utils.js";
 import {
   stripCommentFindings,
@@ -123,11 +115,21 @@ export function detectFile(
  * toggles (all default true) and reports progress through `options.onFile`.
  */
 export async function scan(options: ScanOptions): Promise<ScanResult> {
+  return scanWithFiles(options);
+}
+
+/** Internal serial path. A parallel fallback reuses the already filtered, sized file list. */
+export async function scanWithFiles(
+  options: ScanOptions,
+  enumerated?: { files: readonly WalkedFile[]; unreadable: number },
+): Promise<ScanResult> {
   const startedAt = new Date();
 
-  const doSource = options.source !== false;
-  const doDeps = options.dependencies !== false;
-  const doConfig = options.config !== false;
+  const scopes = {
+    source: options.source !== false,
+    deps: options.dependencies !== false,
+    config: options.config !== false,
+  };
   const scanMinified = options.scanMinified === true;
   const dets = resolveDetectors(options);
 
@@ -135,7 +137,6 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
   const rootStat = await stat(options.root);
   const rootIsFile = rootStat.isFile();
   const baseDir = rootIsFile ? path.dirname(options.root) : options.root;
-  const singleFileName = rootIsFile ? path.basename(options.root) : null;
 
   const findings: Finding[] = [];
   // Cryptography that is FINE, which no finding detector can report. Collected
@@ -144,12 +145,12 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
   let filesScanned = 0;
   let analyzedFiles = 0;
   let bytesScanned = 0;
-  let unreadable = 0;
+  let unreadable = enumerated?.unreadable ?? 0;
   let skippedMinified = 0;
 
   // Optional content-hash scan cache: unchanged files reuse prior findings.
   const cacheFile = options.cacheFile;
-  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules) : "";
+  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules, scopes) : "";
   const cache = cacheFile ? await loadCache(cacheFile, ruleset) : null;
   // A full scan starts with an empty next-cache so files that vanished are
   // evicted. An INCREMENTAL scan (explicit `files` list) only visits a subset,
@@ -165,17 +166,13 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
   const maxFiles = options.maxFiles;
   const maxBytes = options.maxBytes;
 
-  // Source of relative paths: an explicit file list (incremental) or the walker.
-  const relPaths: AsyncIterable<string> = options.files
-    ? filterExplicitFiles(options.files, options)
-    : walkFiles(options.root, {
-        include: options.include,
-        exclude: options.exclude,
-        noDefaultIgnores: options.noDefaultIgnores,
-        maxFileSize: options.maxFileSize,
-      });
+  const files =
+    enumerated?.files ??
+    walkFilesSized(options.root, options, () => {
+      unreadable += 1;
+    });
 
-  for await (const rel of relPaths) {
+  for await (const { rel: reportedPath } of files) {
     // Cooperative cancellation: check the signal at the top of every iteration.
     if (signal?.aborted) throw new AbortError();
 
@@ -184,28 +181,13 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
       throw new BudgetExceededError(`maxFiles budget exceeded (limit: ${maxFiles}).`);
     }
 
-    // In single-file mode, walkFiles yields the basename; map back to the file.
-    const absPath = singleFileName ? options.root : path.join(baseDir, ...rel.split("/"));
-    const reportedPath = singleFileName ? toPosix(rel) : rel;
+    const absPath = path.join(baseDir, reportedPath);
 
     options.onFile?.(reportedPath);
 
     // Cryptographic keystores (.jks/.p12/…) are binary; read them byte-preserving
     // (latin1) so the keystore detector can inspect magic bytes.
     const keystore = isKeystorePath(reportedPath);
-    // Keystores are read whole into memory as latin1. The walker already caps file
-    // size, but the explicit-file-list (incremental) path does not — so stat and
-    // skip an oversized binary here to avoid reading a huge encrypted archive
-    // (`.gpg`) into a string.
-    if (keystore) {
-      try {
-        const { size } = await stat(absPath);
-        if (size > (options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE)) continue;
-      } catch {
-        unreadable += 1;
-        continue;
-      }
-    }
     let content: string;
     try {
       content = await readFile(absPath, keystore ? "latin1" : "utf8");
@@ -241,22 +223,10 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
       fileFindings =
         hit && hit.hash === hash
           ? hit.findings
-          : detectFile(
-              reportedPath,
-              content,
-              dets,
-              { source: doSource, config: doConfig, deps: doDeps },
-              options.disabledRules,
-            );
+          : detectFile(reportedPath, content, dets, scopes, options.disabledRules);
       nextEntries.set(reportedPath, { hash, findings: fileFindings });
     } else {
-      fileFindings = detectFile(
-        reportedPath,
-        content,
-        dets,
-        { source: doSource, config: doConfig, deps: doDeps },
-        options.disabledRules,
-      );
+      fileFindings = detectFile(reportedPath, content, dets, scopes, options.disabledRules);
     }
     findings.push(...fileFindings);
     // Deliberately outside the findings cache: that cache is keyed on the
@@ -286,43 +256,4 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
     finishedAt: finishedAt.toISOString(),
     toolVersion: VERSION,
   };
-}
-
-/**
- * Filter an explicit relative file list down to the paths that pass the binary
- * filter and the include/exclude patterns, returning them deduped and sorted for
- * deterministic output. Size limits are enforced later (we still read manifests
- * over the cap). Non-existent files are simply skipped at read time.
- *
- * Pure + synchronous, and exported so the parallel enumerator applies the EXACT
- * same filtering for explicit file lists as the serial path (byte-for-byte
- * identical results under `--parallel`).
- */
-export function filterExplicitFileList(
-  files: readonly string[],
-  options: Pick<ScanOptions, "include" | "exclude">,
-): string[] {
-  const include = options.include ?? [];
-  const exclude = options.exclude ?? [];
-  const seen = new Set<string>();
-  const list = [...files]
-    .map((f) => toPosix(f))
-    .filter((f) => {
-      if (seen.has(f)) return false;
-      seen.add(f);
-      return true;
-    })
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-
-  return list.filter((rel) => {
-    if (isBinaryPath(rel)) return false;
-    if (include.length > 0 && !matchesAny(rel, include)) return false;
-    if (matchesAny(rel, exclude)) return false;
-    return true;
-  });
-}
-
-/** Async-generator wrapper around {@link filterExplicitFileList} for `scan()`. */
-async function* filterExplicitFiles(files: string[], options: ScanOptions): AsyncGenerator<string> {
-  for (const rel of filterExplicitFileList(files, options)) yield rel;
 }

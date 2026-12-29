@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { changedFiles } from "../src/index.js";
+import { changedFiles, scan } from "../src/index.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -126,4 +126,40 @@ test("changedFiles on a subdirectory returns paths relative to that subdir", asy
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("changedFiles preserves quoted, whitespace and non-ASCII paths in each Git view", async (t) => {
+  if (!(await gitAvailable())) return t.skip("git not available");
+  const dir = await mkdtemp(path.join(tmpdir(), "quantakrypto-gitpaths-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const run = (...args: string[]) => execFileAsync("git", args, { cwd: dir, windowsHide: true });
+  await run("init");
+  await run("config", "user.email", "t@example.com");
+  await run("config", "user.name", "t");
+  await run("config", "core.quotePath", "true");
+  const tracked = "用户.ts";
+  const committed = "変更.ts";
+  const staged = " 段階.ts";
+  const newFile = process.platform === "win32" ? " 新規.ts" : " 新規\nline.ts";
+  const write = (name: string) => writeFile(path.join(dir, name), "crypto.createECDH('p256');\n");
+  await writeFile(path.join(dir, tracked), "// original\n");
+  await run("add", tracked);
+  await run("commit", "-m", "init");
+  await write(committed);
+  await run("add", committed);
+  await run("commit", "-m", "add file");
+  await write(staged);
+  await run("add", staged);
+  await write(tracked);
+  await write(newFile);
+  const local = [tracked, staged, newFile];
+  assert.deepEqual(await changedFiles(dir), local.sort());
+  const files = await changedFiles(dir, "HEAD~1..HEAD");
+  assert.deepEqual(files, [...local, committed].sort());
+  const result = await scan({ root: dir, files });
+  assert.equal(result.diagnostics?.unreadable, 0);
+  assert.deepEqual(
+    result.findings.map((f) => f.location.file),
+    files,
+  );
 });
