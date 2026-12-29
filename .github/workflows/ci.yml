@@ -22,7 +22,7 @@ jobs:
       matrix:
         # Organization CI policy requires Node 24 or newer, including test jobs.
         # Package engines remain unchanged; older runtimes are not tested here.
-        node: ["24"]
+        node: ["24", "26"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
