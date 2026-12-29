@@ -207,7 +207,9 @@ function groupAssets(result: ScanResult<number | null>): Map<string, Group> {
     const count = Math.max(asset.count - (seen?.count ?? 0), locations.length);
     if (!count) continue;
     const discriminator = inventoryPrimitive(asset);
-    const key = `algorithm|${algorithm}|${discriminator}`;
+    const key = asset.parameterSet
+      ? JSON.stringify(["algorithm", algorithm, discriminator, asset.parameterSet])
+      : `algorithm|${algorithm}|${discriminator}`;
     const group: Group = groups.get(key) ?? {
       assetType: "algorithm",
       algorithm,
@@ -226,6 +228,18 @@ function groupAssets(result: ScanResult<number | null>): Map<string, Group> {
 }
 
 export const COUNT_PROP = "quantakrypto:occurrenceCount";
+
+/** Family names already containing a parameter (AES-256, named groups) stay unchanged. */
+function componentAlgorithm({ algorithm, observed }: Group): string {
+  const parameter = observed?.parameterSet;
+  if (!parameter || algorithm.endsWith("-" + parameter) || algorithm === parameter + " (hybrid)")
+    return algorithm;
+  if (algorithm === "SHA-2 (384/512)") return `SHA-${parameter}`;
+  const suffix = " (pre-standard)";
+  if (algorithm.endsWith(suffix))
+    return `${algorithm.slice(0, -suffix.length)}-${parameter}${suffix}`;
+  return `${algorithm}-${parameter}`;
+}
 
 /** Build a CycloneDX 1.6 CBOM with stable component IDs and source-free evidence. */
 export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
@@ -277,6 +291,9 @@ export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
           typeProps = {
             algorithmProperties: {
               primitive: g.discriminator,
+              ...(g.observed?.parameterSet
+                ? { parameterSetIdentifier: g.observed.parameterSet }
+                : {}),
               // Inventory mentions alone cannot establish execution environment,
               // security strength or the operations the application performed.
               ...(g.findings.length
@@ -301,7 +318,7 @@ export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
       return {
         type: "cryptographic-asset" as const,
         "bom-ref": bomRef(key),
-        name: `${g.algorithm} (${label})`,
+        name: `${componentAlgorithm(g)} (${label})`,
         cryptoProperties: {
           assetType: g.assetType,
           ...typeProps,

@@ -81,12 +81,15 @@ test("a file with no cryptography contributes nothing", () => {
   assert.deepEqual(inventoryFile("readme.md", "This project is about widgets."), []);
 });
 
-test("mergeAssets sums counts across files and keeps one entry per algorithm", () => {
+test("mergeAssets sums equivalent names across files and keeps distinct parameter sets", () => {
   const merged = mergeAssets([
     inventoryFile("a.rs", "ML-KEM-768"),
-    inventoryFile("b.rs", "ML-KEM-1024"),
+    inventoryFile("b.rs", "ml_kem_768::keypair() ML-KEM-1024"),
   ]);
-  const mlkem = merged.find((a) => a.algorithm === "ML-KEM");
+  assert.equal(merged.length, 2);
+  assert.ok(merged.every((a) => a.algorithm === "ML-KEM"));
+  assert.equal(merged.find((a) => a.parameterSet === "1024")?.count, 1);
+  const mlkem = merged.find((a) => a.parameterSet === "768");
   assert.equal(mlkem?.count, 2);
   assert.equal(mlkem?.locations.length, 2);
 });
@@ -136,4 +139,52 @@ test("distinguishes hybrid groups and keeps inventory locations free of source",
     assert.equal(asset.count, 1);
     assert.deepEqual(asset.locations, [{ file: "tls.go", line: 1 }]);
   }
+});
+
+test("inventory parameter sets normalize spelling and preserve all supported FIPS names", () => {
+  for (const [family, sets] of [
+    ["ML-KEM", ["512", "768", "1024"]],
+    ["ML-DSA", ["44", "65", "87"]],
+    [
+      "SLH-DSA",
+      ["SHA2", "SHAKE"].flatMap((digest) =>
+        ["128f", "128s", "192f", "192s", "256f", "256s"].map((s) => digest + "-" + s),
+      ),
+    ],
+  ] as const) {
+    for (const parameterSet of sets) {
+      const name = family + "-" + parameterSet;
+      const variants = [
+        name,
+        name.replaceAll("-", "_").toLowerCase(),
+        name.replaceAll("-", "").toUpperCase(),
+      ];
+      const assets = inventoryFile("app.rs", variants.join("\n"));
+      assert.deepEqual(
+        assets.map((a) => [a.algorithm, a.parameterSet, a.count]),
+        [[family, parameterSet, 3]],
+      );
+    }
+  }
+  assert.deepEqual(inventoryFile("bad.js", "ML-KEM-777 ML-DSA-128 SLH-DSA-SHA2-222s"), []);
+});
+
+test("parameterized hybrid, pre-standard and digest occurrences stay distinct", () => {
+  const assets = inventoryFile(
+    "config.js",
+    "X25519-ML-KEM-768 Kyber768 pqc_kyber AES_192 SHA3-512 SHA-3-256 SHA384 SHA-256",
+  );
+  assert.deepEqual(
+    assets.map((a) => [a.algorithm, a.parameterSet]).sort(),
+    [
+      ["X25519MLKEM768 (hybrid)", "X25519MLKEM768"],
+      ["Kyber (pre-standard)", "768"],
+      ["Kyber (pre-standard)", undefined],
+      ["AES-192", "192"],
+      ["SHA-3", "512"],
+      ["SHA-3", "256"],
+      ["SHA-2 (384/512)", "384"],
+      ["SHA-256", "256"],
+    ].sort(),
+  );
 });

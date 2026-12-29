@@ -2,10 +2,22 @@
  * Tests for the CycloneDX 1.6 CBOM export.
  */
 import { test } from "node:test";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
 
 import { inventoryFile } from "../src/inventory-scan.js";
-import { toCbom, buildInventory, buildReadinessReport } from "../src/index.js";
+import {
+  scan,
+  scanParallel,
+  toJson,
+  buildCryptoAgilityManifest,
+  mergeCboms,
+  toCbom,
+  buildInventory,
+  buildReadinessReport,
+} from "../src/index.js";
 import type { CbomComponent, Finding, ScanResult } from "../src/index.js";
 
 /** Read a namespaced CycloneDX component property (the quantum posture flags). */
@@ -346,4 +358,57 @@ test("CBOM identity covers counts and locations beyond finding sets, independent
   );
   r.inventory.assets![0].locations[0].line = 42;
   assert.notEqual(toCbom(r).serialNumber, more.serialNumber);
+});
+
+test("CBOM, JSON, evidence and worker scans preserve exact parameter sets", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "qk-parameter-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(
+    join(root, "a.js"),
+    'const groups=["ML-KEM-768","ML-DSA-44","slh_dsa_sha2_128s","AES-256"];',
+  );
+  await writeFile(join(root, "b.js"), 'const groups=["ml_kem_768","ML-KEM-1024","MLDSA87"];');
+  const r = await scan({ root });
+  const workers = await scanParallel({
+    root,
+    parallelThresholdBytes: 1,
+    parallelFileThreshold: 1,
+    concurrency: 2,
+    chunkBytes: 1,
+  });
+  assert.deepEqual(workers.inventory, r.inventory);
+  const bom = toCbom(r);
+  assert.equal(bom.serialNumber, toCbom(workers).serialNumber);
+  assert.equal(bom.components.length, 6);
+  assert.equal(new Set(bom.components.map((c) => c["bom-ref"])).size, 6);
+  const expected = new Map([
+    ["ML-KEM-768", "768"],
+    ["ML-KEM-1024", "1024"],
+    ["ML-DSA-44", "44"],
+    ["ML-DSA-87", "87"],
+    ["SLH-DSA-SHA2-128s", "SHA2-128s"],
+    ["AES-256", "256"],
+  ]);
+  for (const c of bom.components) {
+    const name = c.name.split(" ")[0];
+    assert.equal(
+      (c.cryptoProperties.algorithmProperties as Record<string, unknown>).parameterSetIdentifier,
+      expected.get(name),
+    );
+    assert.equal(prop(c, "quantakrypto:occurrenceCount"), name === "ML-KEM-768" ? "2" : "1");
+    expected.delete(name);
+  }
+  assert.equal(expected.size, 0);
+  assert.deepEqual((toJson(r).inventory as ScanResult["inventory"]).assets, r.inventory.assets);
+  assert.deepEqual(buildReadinessReport(r).cbom, bom);
+  const summary = buildCryptoAgilityManifest(r, { generatedAt: r.finishedAt }).cbomSummary;
+  assert.equal(summary.algorithmFamilies.find((f) => f.family === "ML-KEM")?.count, 3);
+  assert.equal(summary.assetCount, 6);
+  const alt = result([]);
+  alt.inventory = buildInventory([], inventoryFile("a.js", "ML-KEM-768"));
+  const a = toCbom(alt);
+  alt.inventory = buildInventory([], inventoryFile("a.js", "ML-KEM-1024"));
+  const b = toCbom(alt);
+  assert.notEqual(a.serialNumber, b.serialNumber);
+  assert.equal(mergeCboms([a, b]).components.length, 2);
 });

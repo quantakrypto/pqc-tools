@@ -327,15 +327,17 @@ export type CryptoPosture =
 /**
  * One algorithm this repository actually uses, with where it appears.
  *
- * Grouped by algorithm rather than one entry per call site. A large repository
+ * Grouped by algorithm and optional parameter set. A large repository
  * has thousands of AES calls, and a list of all of them is not an inventory, it
  * is a concordance: nobody reads it and the signal drowns. The count is the
  * scale, the locations are the evidence, and a reader who wants every site has
  * `--format json` and the findings.
  */
 export interface InventoryAsset {
-  /** As named in the code, e.g. "RSA", "ML-KEM-768", "AES-256". */
+  /** Canonical family label, e.g. "RSA", "ML-KEM", "AES-256". */
   algorithm: string;
+  /** Exact parameter identifier when observed, e.g. "768" or "SHA2-128s". */
+  parameterSet?: string;
   /** What it is used for. */
   kind: "kem" | "signature" | "key-agreement" | "symmetric" | "hash" | "other";
   posture: CryptoPosture;

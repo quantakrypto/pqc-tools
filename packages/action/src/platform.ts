@@ -44,6 +44,7 @@ export interface ResultPayload {
 /** One algorithm in use, with how much of it there is and a few example sites. */
 export interface PayloadAsset {
   algorithm: string;
+  parameterSet?: string;
   kind: string;
   posture: string;
   count: number;
@@ -245,6 +246,7 @@ const MAX_ASSETS = 100;
 function toPayloadAsset(a: PayloadAsset): PayloadAsset {
   return {
     algorithm: a.algorithm,
+    ...(a.parameterSet ? { parameterSet: a.parameterSet } : {}),
     kind: a.kind,
     posture: a.posture,
     count: a.count,
