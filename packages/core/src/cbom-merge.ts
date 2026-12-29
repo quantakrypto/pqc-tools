@@ -11,19 +11,29 @@
  * location, a stable serial derived from the merged content), so re-merging the
  * same inputs yields byte-identical output.
  */
-import { createHash } from "node:crypto";
+import { cbomSerial, COUNT_PROP } from "./cbom.js";
 import type { CycloneDxBom, CbomComponent } from "./cbom.js";
 
 /** Occurrence record shape inside a component's `evidence.occurrences`. */
 interface Occurrence {
   location: string;
+  line?: number;
+  offset?: number;
   additionalContext?: string;
 }
 
 function occurrencesOf(c: CbomComponent): Occurrence[] {
   const ev = c.evidence as { occurrences?: unknown } | undefined;
   const occ = ev?.occurrences;
-  return Array.isArray(occ) ? (occ as Occurrence[]) : [];
+  if (!Array.isArray(occ)) return [];
+  // External occurrence context may be arbitrary source text. Keep only
+  // coordinates and the CWE identifier used by our own exporter.
+  return (occ as Occurrence[]).map(({ location, line, offset, additionalContext }) => ({
+    location,
+    ...(line !== undefined ? { line } : {}),
+    ...(offset !== undefined ? { offset } : {}),
+    ...(additionalContext && /^CWE-\d+$/.test(additionalContext) ? { additionalContext } : {}),
+  }));
 }
 
 const HNDL_PROP = "quantakrypto:harvestNowDecryptLater";
@@ -40,21 +50,24 @@ function hndlOf(c: CbomComponent): boolean {
   );
 }
 
-/** Return a copy of `props` with the HNDL flag set to `value`. */
-function withHndl(
-  props: { name: string; value: string }[] | undefined,
-  value: boolean,
-): { name: string; value: string }[] {
-  const rest = (props ?? []).filter((p) => p.name !== HNDL_PROP);
-  return [...rest, { name: HNDL_PROP, value: String(value) }];
+function countOf(c: CbomComponent, fallback: number): number {
+  const count = Number(c.properties?.find((p) => p.name === COUNT_PROP)?.value);
+  return Number.isSafeInteger(count) && count >= fallback ? count : fallback;
 }
 
 /** Union + dedup occurrences by `location`, sorted deterministically. */
 function mergeOccurrences(a: Occurrence[], b: Occurrence[]): Occurrence[] {
   const byLoc = new Map<string, Occurrence>();
-  for (const o of [...a, ...b]) if (!byLoc.has(o.location)) byLoc.set(o.location, o);
+  for (const o of [...a, ...b]) {
+    const key = JSON.stringify([o.location, o.line, o.offset]);
+    if (!byLoc.has(key)) byLoc.set(key, o);
+  }
   return [...byLoc.values()].sort((x, y) =>
-    x.location < y.location ? -1 : x.location > y.location ? 1 : 0,
+    x.location < y.location
+      ? -1
+      : x.location > y.location
+        ? 1
+        : (x.line ?? -1) - (y.line ?? -1) || (x.offset ?? -1) - (y.offset ?? -1),
   );
 }
 
@@ -70,7 +83,12 @@ export function mergeCboms(boms: readonly CycloneDxBom[]): CycloneDxBom {
   const toolSeen = new Set<string>();
   const roots: string[] = [];
 
-  for (const bom of boms) {
+  // Choose a consistent primary component even if the inputs are reversed.
+  const ordered = [...boms].sort((a, b) =>
+    (a.serialNumber ?? "").localeCompare(b.serialNumber ?? ""),
+  );
+  const contributors = new Set<string>();
+  for (const bom of ordered) {
     // Collect tool + root metadata (dedup tools by name@version).
     const tools = (bom.metadata as { tools?: { components?: unknown[] } })?.tools?.components;
     if (Array.isArray(tools)) {
@@ -90,6 +108,10 @@ export function mergeCboms(boms: readonly CycloneDxBom[]): CycloneDxBom {
     // (a scan that found nothing). Treat a missing array as empty instead of crashing.
     for (const c of bom.components ?? []) {
       const ref = c["bom-ref"];
+      const occurrences = mergeOccurrences([], occurrencesOf(c));
+      const contributor = JSON.stringify([ref, root, c.properties, hndlOf(c), occurrences]);
+      if (contributors.has(contributor)) continue;
+      contributors.add(contributor);
       const existing = byRef.get(ref);
       if (!existing) {
         // Deep-ish copy so we can mutate evidence/properties without touching the input.
@@ -97,13 +119,27 @@ export function mergeCboms(boms: readonly CycloneDxBom[]): CycloneDxBom {
           ...c,
           cryptoProperties: { ...c.cryptoProperties },
           properties: c.properties ? [...c.properties] : undefined,
-          evidence: { occurrences: occurrencesOf(c) },
+          evidence: { occurrences },
         });
       } else {
-        const merged = mergeOccurrences(occurrencesOf(existing), occurrencesOf(c));
+        const previous = occurrencesOf(existing);
+        const merged = mergeOccurrences(previous, occurrences);
+        // Inventories retain a small sample of locations. Sum independent
+        // sources, discounting overlapping evidence and identical contributors.
+        const overlap = previous.length + occurrences.length - merged.length;
+        const priorCount = countOf(existing, previous.length);
+        const nextCount = countOf(c, occurrences.length);
+        const count =
+          overlap > 0 ? Math.max(priorCount, nextCount, merged.length) : priorCount + nextCount;
+        const hndl = hndlOf(existing) || hndlOf(c);
         existing.evidence = { occurrences: merged };
-        // OR the harvest-now-decrypt-later flag across the merged copies.
-        existing.properties = withHndl(existing.properties, hndlOf(existing) || hndlOf(c));
+        existing.properties = [
+          ...(existing.properties ?? []).filter(
+            (p) => p.name !== HNDL_PROP && p.name !== COUNT_PROP,
+          ),
+          { name: COUNT_PROP, value: String(count) },
+          { name: HNDL_PROP, value: String(hndl) },
+        ];
       }
     }
   }
@@ -112,26 +148,13 @@ export function mergeCboms(boms: readonly CycloneDxBom[]): CycloneDxBom {
     a["bom-ref"] < b["bom-ref"] ? -1 : a["bom-ref"] > b["bom-ref"] ? 1 : 0,
   );
 
-  // Content-address the serial over bom-refs AND their occurrence locations (+ roots),
-  // so two merges that differ only in occurrence evidence get distinct serials — a
-  // CycloneDX serialNumber is meant to identify a BOM *instance*, and downstream
-  // bom-link/dedup tooling relies on that. Occurrences are already sorted.
-  const serialSeed =
-    components
-      .map(
-        (c) =>
-          `${c["bom-ref"]}#${occurrencesOf(c)
-            .map((o) => o.location)
-            .join(",")}`,
-      )
-      .join("|") + `|${roots.join(",")}`;
-  const h = createHash("sha256").update(serialSeed, "utf8").digest("hex");
-  const serial = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  roots.sort();
+  const serialNumber = cbomSerial([roots, components]);
 
   return {
     bomFormat: "CycloneDX",
     specVersion: "1.6",
-    serialNumber: `urn:uuid:${serial}`,
+    serialNumber,
     version: 1,
     metadata: {
       tools: { components: toolComponents },

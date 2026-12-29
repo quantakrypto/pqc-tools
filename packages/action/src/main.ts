@@ -13,12 +13,13 @@
  * small, pure functions so it can be tested without a real Actions environment.
  */
 
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, realpath, readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
   applyBaseline,
+  describeCoverage,
   assertKnownMandates,
   evaluateMandates,
   fingerprintFinding,
@@ -41,6 +42,7 @@ import type {
   Severity,
 } from "@quantakrypto/core";
 import { renderReport, runQscan } from "@quantakrypto/qscan";
+import { historySummary } from "./history.js";
 import { assertCheckConfig, parseChecks, type CheckId } from "./checks.js";
 import { runConformanceCheck, runProbeCheck } from "./extra-checks.js";
 import {
@@ -87,9 +89,12 @@ interface ActionInputs {
   include: string[];
   severityThreshold: Severity;
   failOnFindings: boolean;
+  requireCoverage?: boolean;
+  detectorPack?: string;
   format: "sarif" | "json";
   output: string;
   baseline?: string;
+  compareWith?: string;
   commentPr: boolean;
   githubToken?: string;
   redactSnippets: boolean;
@@ -163,10 +168,13 @@ export function readInputs(env: NodeJS.ProcessEnv = process.env): ActionInputs {
     ignore: splitPatterns(getInput("ignore", env)),
     include: splitPatterns(getInput("include", env)),
     severityThreshold,
+    detectorPack: getInput("detector-pack", env),
+    requireCoverage: getBooleanInput("require-coverage", false, env),
     failOnFindings: getBooleanInput("fail-on-findings", true, env),
     format,
     output: getInput("output", env) || DEFAULT_OUTPUT,
     baseline: baseline || undefined,
+    compareWith: getInput("compare-with", env) || undefined,
     commentPr: getBooleanInput("comment-pr", false, env),
     githubToken: githubToken || undefined,
     redactSnippets: getBooleanInput("redact-snippets", false, env),
@@ -248,13 +256,22 @@ export function buildSummary(
   const lines: string[] = [];
   lines.push("## quantakrypto — Quantum Readiness Scan");
   lines.push("");
-  lines.push(`**Readiness score:** ${score}/100`);
+  lines.push(
+    result.coverage?.status === "empty"
+      ? "**Readiness score:** unavailable (empty scan)"
+      : `**Readiness score:** ${score}/100`,
+  );
+  if (result.coverage) lines.push(describeCoverage(result.coverage));
   lines.push(
     `**New findings:** ${newFindings.length} (${blocking.length} at or above \`${threshold}\`)`,
   );
   lines.push("");
   if (blocking.length === 0) {
-    lines.push("No new quantum-vulnerable cryptography at or above the threshold. ✅");
+    lines.push(
+      result.coverage && result.coverage.status !== "complete"
+        ? "Coverage is incomplete. Review the skipped inputs before accepting this result."
+        : "No new quantum-vulnerable cryptography at or above the threshold. ✅",
+    );
     if (mandateEval) {
       lines.push("");
       lines.push(buildMandateSection(mandateEval));
@@ -425,12 +442,19 @@ export function describeMandateFailure(
 export function buildPlanComment(result: ScanResult): string {
   const findings = result.findings;
   const lines: string[] = ["## quantakrypto — PQC Migration Plan", ""];
+  if (result.coverage) lines.push(describeCoverage(result.coverage), "");
   lines.push(
-    `**Readiness score:** ${result.inventory.readinessScore}/100 · **HNDL-exposed findings:** ${result.inventory.hndlCount}`,
+    result.coverage?.status === "empty"
+      ? "**Readiness score:** unavailable (empty scan)"
+      : `**Readiness score:** ${result.inventory.readinessScore}/100 · **HNDL-exposed findings:** ${result.inventory.hndlCount}`,
   );
   lines.push("");
   if (findings.length === 0) {
-    lines.push("No quantum-vulnerable cryptography detected. Nothing to migrate. ✅");
+    lines.push(
+      result.coverage && result.coverage.status !== "complete"
+        ? "Coverage is incomplete. Review skipped inputs before planning migration."
+        : "No quantum-vulnerable cryptography detected. Nothing to migrate. ✅",
+    );
     lines.push("");
     lines.push(
       "<sub>Deterministic, model-free plan from [quantakrypto](https://quantakrypto.com/tools).</sub>",
@@ -761,13 +785,24 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (!inputs.checks.includes("scan")) return;
 
   const scanRoot = resolveInWorkspace(inputs.path, env);
+  const detectorPackFiles: string[] = [];
+  if (inputs.detectorPack) {
+    const workspace = await realpath(resolveInWorkspace(".", env));
+    const pack = await realpath(resolveInWorkspace(inputs.detectorPack, env));
+    detectorPackFiles.push(resolveInWorkspace(pack, { GITHUB_WORKSPACE: workspace }));
+  }
   info(`quantakrypto: scanning ${scanRoot} (threshold: ${inputs.severityThreshold})`);
 
   // comment-plan mode: post a deterministic migration plan as a PR comment and
   // stop. It never writes a report, sets outputs, or fails the build.
   if (inputs.mode === "comment-plan") {
-    const { result: planResult } = await runQscan({ path: scanRoot });
-    setOutput("readiness-score", String(planResult.inventory.readinessScore), env);
+    const { result: planResult } = await runQscan({ path: scanRoot, detectorPackFiles });
+    setOutput("coverage-status", planResult.coverage?.status ?? "unknown", env);
+    setOutput(
+      "readiness-score",
+      planResult.coverage?.status === "empty" ? "" : String(planResult.inventory.readinessScore),
+      env,
+    );
     // Always render the plan on the run's summary page (no token needed).
     appendStepSummary(buildPlanComment(planResult), env);
     if (inputs.githubToken) {
@@ -792,6 +827,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // baseline ourselves below to derive the NEW findings that gate the build.
   const { result } = await runQscan({
     path: scanRoot,
+    detectorPackFiles,
     format: inputs.format,
     severityThreshold: inputs.severityThreshold,
     ...(inputs.ignore.length > 0 ? { ignore: inputs.ignore } : {}),
@@ -837,6 +873,14 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   }
 
   const outputPath = resolveInWorkspace(inputs.output, env);
+  const history = inputs.compareWith
+    ? await historySummary(
+        resolveInWorkspace(".", env),
+        resolveInWorkspace(inputs.compareWith, env),
+        outputPath,
+        result,
+      )
+    : undefined;
   await mkdir(dirname(outputPath), { recursive: true });
   // qScan's renderReport is the single source of truth for report serialization
   // (and threads redactSnippets + the full SARIF rule catalog, incl. the
@@ -860,7 +904,12 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
 
   // Outputs.
   setOutput("findings-count", String(blocking.length), env);
-  setOutput("readiness-score", String(result.inventory.readinessScore), env);
+  setOutput("coverage-status", result.coverage?.status ?? "unknown", env);
+  setOutput(
+    "readiness-score",
+    result.coverage?.status === "empty" ? "" : String(result.inventory.readinessScore),
+    env,
+  );
   setOutput("sarif-file", inputs.output, env);
 
   // Job summary: render the same Markdown table on the run's summary page. This
@@ -868,6 +917,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // a fork PR (where commenting needs a token it may not have) still surfaces the
   // scan. Best-effort; a summary-write failure never breaks the build.
   appendStepSummary(buildSummary(result, newFindings, inputs.severityThreshold, mandateEval), env);
+  if (history) appendStepSummary(history, env);
 
   // Optional PR comment (best-effort, never fatal).
   if (inputs.commentPr && inputs.githubToken) {
@@ -881,7 +931,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   }
 
   info(
-    `quantakrypto: ${newFindings.length} new finding(s), ${blocking.length} at/above "${inputs.severityThreshold}"; readiness ${result.inventory.readinessScore}/100.`,
+    `quantakrypto: ${newFindings.length} new finding(s), ${blocking.length} at/above "${inputs.severityThreshold}"; readiness ${result.coverage?.status === "empty" ? "unavailable" : result.inventory.readinessScore + "/100"}.`,
   );
   if (mandateEval) {
     info(
@@ -913,7 +963,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
       // only what is wrong with it.
       scoredResult(
         "qScan",
-        result.inventory.readinessScore,
+        result.coverage?.status === "empty" ? null : result.inventory.readinessScore,
         result.findings,
         result.inventory.assets,
       ),
@@ -928,8 +978,11 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const mandateFailed = mandateEval !== undefined && mandateGateFails(mandateEval, gateOpts);
   const severityFailed = shouldFail(blocking.length, inputs.failOnFindings);
 
-  if (severityFailed || mandateFailed) {
+  const coverageFailed = inputs.requireCoverage && result.coverage?.status !== "complete";
+  if (severityFailed || mandateFailed || coverageFailed) {
     const reasons: string[] = [];
+    if (coverageFailed)
+      reasons.push(`required scan coverage is ${result.coverage?.status ?? "unknown"}`);
     if (severityFailed) {
       reasons.push(
         `${blocking.length} quantum-vulnerable finding(s) at or above "${inputs.severityThreshold}"`,

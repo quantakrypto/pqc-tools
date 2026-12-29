@@ -17,12 +17,15 @@ import { fileURLToPath } from "node:url";
 import type { Worker as NodeWorker } from "node:worker_threads";
 
 import type { Finding, InventoryAsset, ParallelScanOptions, ScanResult } from "./types.js";
+import { compileDetectorPacks, type DetectorPack } from "./plugins.js";
+import { emptySkips, scanCoverage } from "./coverage.js";
 import { walkFilesSized } from "./walk.js";
 import { mergeAssets } from "./inventory-scan.js";
 import { buildInventory } from "./inventory.js";
 import { compareFindings, scan, scanWithFiles } from "./scan.js";
 import { AbortError, BudgetExceededError } from "./errors.js";
 import { VERSION } from "./version.js";
+import { scanScope } from "./scope.js";
 
 /** One unit of work dispatched to a worker. */
 export interface ScanChunk {
@@ -149,18 +152,24 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
   // Single-file roots, the override-detectors path, and the scan cache always
   // run serially: detectors may not be structured-cloneable across the worker
   // boundary, and the cache read/write is owned by the in-process `scan()`.
-  if (rootStat.isFile() || options.detectors || options.cacheFile) {
+  if (
+    rootStat.isFile() ||
+    options.detectors ||
+    options.detectorPlugins?.length ||
+    options.cacheFile
+  ) {
     return scan(options);
   }
 
+  if (options.detectorPacks) compileDetectorPacks(options.detectorPacks);
   const files: SizedFile[] = [];
-  let unreadable = 0;
-  for await (const file of walkFilesSized(options.root, options, () => {
-    unreadable += 1;
+  const skipped = emptySkips();
+  for await (const file of walkFilesSized(options.root, options, (reason) => {
+    skipped[reason]++;
   })) {
     files.push(file);
   }
-  const fallback = () => scanWithFiles(options, { files, unreadable });
+  const fallback = () => scanWithFiles(options, { files, skipped });
 
   // Budget + cancellation parity with the serial path. The parallel path
   // enumerates upfront, so budgets are enforced against the whole file set
@@ -199,6 +208,7 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
     scanMinified: options.scanMinified === true,
     // Plain string array — structured-cloneable, so it crosses the worker boundary.
     disabledRules: options.disabledRules,
+    detectorPacks: options.detectorPacks,
   };
 
   let results: ChunkResult[];
@@ -222,16 +232,26 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
   }
 
   const merged = mergeChunkResults(results);
+  skipped.unreadable += merged.unreadable ?? 0;
+  skipped.generated += merged.skippedMinified ?? 0;
   const inventory = buildInventory(merged.findings, merged.assets);
   const finishedAt = new Date();
 
   return {
     root: options.root,
+    scope: scanScope(options),
     findings: merged.findings,
     filesScanned: merged.filesScanned,
     analyzedFiles: merged.analyzedFiles,
+    coverage: scanCoverage(
+      merged.filesScanned,
+      merged.analyzedFiles,
+      toggles,
+      skipped,
+      merged.findings,
+    ),
     diagnostics: {
-      unreadable: unreadable + (merged.unreadable ?? 0),
+      unreadable: skipped.unreadable,
       skippedMinified: merged.skippedMinified ?? 0,
     },
     inventory,
@@ -253,6 +273,7 @@ function runPool(
     deps: boolean;
     scanMinified: boolean;
     disabledRules?: string[];
+    detectorPacks?: DetectorPack[];
   },
   chunks: ScanChunk[],
   concurrency: number,

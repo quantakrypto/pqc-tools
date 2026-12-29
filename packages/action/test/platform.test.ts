@@ -408,6 +408,7 @@ test("scoredResult carries the inventory, capped and trimmed", () => {
   const assets = [
     {
       algorithm: "ML-KEM",
+      parameterSet: "768",
       kind: "kem",
       posture: "quantum-safe",
       count: 94,
@@ -416,6 +417,7 @@ test("scoredResult carries the inventory, capped and trimmed", () => {
   ];
   const r = scoredResult("qScan", 100, [], assets);
   assert.equal(r.assets?.length, 1);
+  assert.equal(r.assets?.[0]?.parameterSet, "768");
   assert.equal(r.assets?.[0]?.count, 94, "the count is the scale and is not truncated");
   assert.ok(
     (r.assets?.[0]?.locations.length ?? 0) <= 5,

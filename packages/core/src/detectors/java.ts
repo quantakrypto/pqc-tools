@@ -16,10 +16,11 @@
  * (EC)DH, X25519/X448) is harvest-now-decrypt-later exposed (hndl:true);
  * signatures (RSA/ECDSA/DSA/EdDSA) are hndl:false but forgeable by a quantum
  * attacker. `KeyPairGenerator.getInstance("EC")` is ambiguous (an EC key feeds
- * both ECDSA and ECDH), so it is classified conservatively as
- * key-exchange-capable (hndl:true), exactly as the Node/Python EC keygen rules.
+ * both ECDSA and ECDH). Keep it key-exchange-capable unless a dedicated
+ * signer/verifier provides specific evidence for a signing inference.
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
+import { codePosition } from "../comments.js";
 import { JAVA_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cwe.js";
 
@@ -31,7 +32,117 @@ import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cw
 // algorithms. KeyGenerator/MessageDigest/Mac are intentionally excluded (they
 // are symmetric / hashing only).
 const RE_JAVA_GETINSTANCE =
-  /\b(KeyPairGenerator|Signature|Cipher|KeyAgreement|KeyFactory)\s*\.\s*getInstance\s*\(\s*"([^"]+)"/g;
+  /\b(KeyPairGenerator|Signature|Cipher|KeyAgreement|KeyFactory)\s*\.\s*getInstance\s*\(\s*(?:"([^"\r\n]+)"|([a-zA-Z_]\w*)(?:(\s*\(\s*\))|\s*\.\s*to(?:Upper|Lower)Case\s*\(\s*(?:Locale\.ROOT\s*)?\))?)(?=\s*[,)]|$)/g;
+
+// Accept a string constructed entirely in the statement immediately preceding
+// the factory. Never follow a mutable builder across statements or blocks.
+function precedingBuilder(
+  content: string,
+  call: number,
+  name: string,
+  isCode: (offset: number) => boolean,
+): string | undefined {
+  const start = Math.max(0, call - 1024);
+  const declaration =
+    /\bString\s+(\w+)\s*=\s*(new\s+StringBuilder\s*\([^;{}]{1,512});\s*(?:return\s+|(?:\w+\s+)?\w+\s*=\s*)?$/.exec(
+      content.slice(start, call),
+    );
+  if (!declaration || declaration[1] !== name || !isCode(start + declaration.index)) return;
+  const expression = declaration[2];
+  if (
+    !/^new\s+StringBuilder\s*\(\s*(?:"[\w./-]*"\s*)?\)(?:\s*\.\s*append\s*\(\s*"[\w./-]+"\s*\))*\s*\.\s*toString\s*\(\s*\)\s*$/.test(
+      expression,
+    )
+  )
+    return;
+  return [...expression.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join("");
+}
+
+// A curve alone says nothing about signature vs agreement. Restrict the
+// inference to a single-purpose class, one generator configured through its
+// own receiver, and an initialized ECDSA signature. Mixed contexts retain
+// the conservative default. No additional finding is generated.
+function signingGenerator(
+  content: string,
+  isCode: (position: number) => boolean,
+): number | undefined {
+  if (content.length > 32768 || !content.includes("ECGenParameterSpec")) return;
+  if (
+    /\b\w*(?:Agreement|ECDH|ECIES|Exchange|SharedSecret|generateSecret|doPhase|derive|encrypt|decrypt)\w*\b/i.test(
+      content,
+    )
+  )
+    return;
+  const types = [...content.matchAll(/\b(?:class|record|enum|interface)\s+(\w+)/g)].filter((m) =>
+    isCode(m.index),
+  );
+  if (types.length !== 1 || !/(?:ECDSA|Signer$|Verifier$|Signatures?$)/i.test(types[0][1])) return;
+  const factories = [
+    ...content.matchAll(/\b(?:KeyPairGenerator|Signature)\s*\.\s*getInstance\s*\(/g),
+  ].filter((m) => isCode(m.index));
+  if (factories.length !== 2 || factories.some((m) => m.index < types[0].index)) return;
+  const generator =
+    /\b(?:KeyPairGenerator|var)\s+(\w+)\s*=\s*(KeyPairGenerator\s*\.\s*getInstance\s*\(\s*"EC"\s*\)\s*;\s*\1\s*\.\s*initialize\s*\(\s*new\s+ECGenParameterSpec\s*\(\s*"[\w.-]{1,64}"\s*\)\s*\))/.exec(
+      content,
+    );
+  if (!generator || !isCode(generator.index)) return;
+  const signature =
+    /\b(?:Signature|var)\s+(\w+)\s*=\s*Signature\s*\.\s*getInstance\s*\(\s*"(?:[\w-]+with)?ECDSA"\s*\)\s*;\s*\1\s*\.\s*init(?:Sign|Verify)\s*\(/.exec(
+      content,
+    );
+  if (!signature || !isCode(signature.index)) return;
+  return generator.index + generator[0].length - generator[2].length;
+}
+
+// Accept only literal fragments. No interpolation, method execution, or
+// speculative variable expansion. Keep alternatives at the same call site.
+function literalAlgorithm(expr: string): string | undefined {
+  const parts = expr.split("+").map((p) => p.trim());
+  if (!parts.every((p) => /^"[\w./-]+"$/.test(p))) return;
+  return parts.map((p) => p.slice(1, -1)).join("");
+}
+
+function jcaBindings(content: string, isCode: (position: number) => boolean) {
+  const bindings = new Map<string, string[]>();
+  function bind(name: string, expressions: string[]) {
+    const names = new Set<string>();
+    for (const expr of expressions) {
+      const alg = literalAlgorithm(expr);
+      if (!alg) {
+        names.clear();
+        break;
+      }
+      names.add(alg);
+    }
+    // A name declared more than once may refer to distinct lexical scopes.
+    bindings.set(name, bindings.has(name) ? [] : [...names]);
+  }
+  const declarations =
+    /\b(?:final\s+String\s+(\w+)\s*=\s*([^;{}]{1,512});|val\s+(\w+)(?:\s*:\s*String)?\s*=\s*([^\r\n;{}]{1,512}))/g;
+  for (const m of content.matchAll(declarations)) {
+    if (!isCode(m.index)) continue;
+    const expression = m[2] ?? m[4];
+    const branches = /^\s*!?\w+\s*\?([^?:]+):([^?:]+)$/.exec(expression);
+    bind(m[1] ?? m[3], branches ? [branches[1], branches[2]] : [expression]);
+  }
+  // Kotlin expression-bodied selectors. Accept a closed set of simple arms
+  // including a fallback, with a small bound on the amount of source inspected.
+  const selectors =
+    /\bfun\s+(\w+)\s*\(\s*\)\s*(?::\s*String\s*)?=\s*when\s*\(\w+\)\s*\{([^{}]{1,512})\}/g;
+  for (const m of content.matchAll(selectors)) {
+    if (!isCode(m.index)) continue;
+    const arms = m[2]
+      .trim()
+      .split(/[\r\n;]+/)
+      .map((line) => /^\s*(?:\w+|"[\w.-]+")\s*->\s*("[\w./-]+")\s*$/.exec(line));
+    if (!arms.every(Boolean) || !/\belse\s*->/.test(m[2])) continue;
+    bind(
+      m[1] + "()",
+      arms.map((arm) => arm![1]),
+    );
+  }
+  return bindings;
+}
 
 // BouncyCastle lightweight-API class instantiations.
 const RE_JAVA_BC =
@@ -125,6 +236,14 @@ const RULE_JAVA_EC_KEYGEN: RuleMeta = {
   remediation:
     "For key agreement: hybrid X25519MLKEM768 (ML-KEM-768). For signatures: ML-DSA-65 (FIPS 204).",
 };
+const RULE_JAVA_EC_PARAMETERS: RuleMeta = {
+  ...RULE_JAVA_EC_KEYGEN,
+  id: "java-ec-parameters",
+  title: "Java named elliptic curve selection",
+  description: "BouncyCastle ECNamedCurveTable parameter lookup",
+  confidence: "medium",
+  message: "Selects classical EC parameters usable for ECDH or ECDSA.",
+};
 const RULE_JAVA_ECDSA_SIGN: RuleMeta = {
   id: "java-ecdsa-sign",
   title: "Java ECDSA signature",
@@ -190,6 +309,9 @@ const RULE_JAVA_XDH: RuleMeta = {
   message:
     "X25519/X448 (Java/JCA) is modern but still classical key agreement — harvest-now-decrypt-later.",
 };
+// Keep the existing java-xdh rule ID (and its suppressions) for Java
+// constructors and factories, but report the explicitly named curve.
+const JAVA_X448: RuleMeta = { ...RULE_JAVA_XDH, algorithm: "X448" };
 const RULE_JAVA_EDDSA: RuleMeta = {
   id: "java-eddsa",
   title: "Java Ed25519/Ed448 signature",
@@ -303,14 +425,16 @@ function classifyGetInstance(factory: string, rawAlg: string): RuleMeta | null {
   if (alg === "EC") return isSignature ? RULE_JAVA_ECDSA_SIGN : RULE_JAVA_EC_KEYGEN;
   if (alg.includes("ED25519") || alg.includes("ED448") || alg.includes("EDDSA"))
     return RULE_JAVA_EDDSA;
-  if (alg.includes("X25519") || alg.includes("X448") || alg === "XDH") return RULE_JAVA_XDH;
+  if (alg === "X448") return JAVA_X448;
+  if (alg === "X25519" || alg === "XDH") return RULE_JAVA_XDH;
   // RSASSA-PSS is an RSA *signature* scheme, not encryption/KEM. The string
   // contains "RSA", so it must be caught here — BEFORE the generic RSA branch
   // below, which would otherwise (mis)classify it as HNDL-exposed RSA
   // encryption (java-rsa / hndl:true). Signatures are hndl:false. (Fixes F8.)
   if (alg.includes("PSS")) return RULE_JAVA_RSA_SIGN;
   if (alg.includes("RSA")) return isSignature ? RULE_JAVA_RSA_SIGN : RULE_JAVA_RSA;
-  if (alg.includes("DSA")) return RULE_JAVA_DSA; // ECDSA already handled above
+  // Do not classify ML-DSA, SLH-DSA or another provider's DSA-suffixed name as DSA.
+  if (/^(?:[\w-]+WITH)?DSA(?:INP1363FORMAT)?$/.test(alg)) return RULE_JAVA_DSA;
   if (alg.includes("DH") || alg.includes("DIFFIEHELLMAN")) return RULE_JAVA_DH;
   return null;
 }
@@ -324,12 +448,12 @@ const BC_CLASS_RULES: Record<string, RuleMeta> = {
   Ed25519Signer: RULE_JAVA_EDDSA,
   Ed448Signer: RULE_JAVA_EDDSA,
   X25519Agreement: RULE_JAVA_XDH,
-  X448Agreement: RULE_JAVA_XDH,
+  X448Agreement: JAVA_X448,
   ECDHBasicAgreement: RULE_JAVA_ECDH,
   DHBasicAgreement: RULE_JAVA_DH,
   X25519KeyPairGenerator: RULE_JAVA_XDH,
-  X448KeyPairGenerator: RULE_JAVA_XDH,
-  X448PrivateKeyParameters: RULE_JAVA_XDH,
+  X448KeyPairGenerator: JAVA_X448,
+  X448PrivateKeyParameters: JAVA_X448,
   Ed25519KeyPairGenerator: RULE_JAVA_EDDSA,
   Ed448KeyPairGenerator: RULE_JAVA_EDDSA,
   RSAEngine: RULE_JAVA_RSA,
@@ -360,6 +484,7 @@ export const javaDetector: Detector = {
     RULE_JAVA_RSA,
     RULE_JAVA_RSA_SIGN,
     RULE_JAVA_EC_KEYGEN,
+    RULE_JAVA_EC_PARAMETERS,
     RULE_JAVA_ECDSA_SIGN,
     RULE_JAVA_ECDH,
     RULE_JAVA_DSA,
@@ -377,15 +502,65 @@ export const javaDetector: Detector = {
   detect({ file, content }): Finding[] {
     const findings: Finding[] = [];
 
+    const isCode = codePosition(file, content);
+    let bindings: Map<string, string[]> | undefined;
+    const signingSite = file.toLowerCase().endsWith(".java")
+      ? signingGenerator(content, isCode)
+      : undefined;
     eachMatch(RE_JAVA_GETINSTANCE, content, (m) => {
-      const rule = classifyGetInstance(m[1], m[2]);
-      if (!rule) return; // symmetric / hashing algorithm — not our concern.
-      findings.push(
-        findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
-      );
+      if (!isCode(m.index)) return;
+      if (m[3]) bindings ??= jcaBindings(content, isCode);
+      const built = m[3] && !m[4] ? precedingBuilder(content, m.index, m[3], isCode) : undefined;
+      const algorithms = m[2]
+        ? [m[2]]
+        : built
+          ? [built]
+          : (bindings?.get(m[3] + (m[4] ? "()" : "")) ?? []);
+      const seen = new Set<string>();
+      for (const alg of algorithms) {
+        const rule = classifyGetInstance(m[1], alg);
+        if (!rule || seen.has(rule.id + rule.algorithm)) continue;
+        seen.add(rule.id + rule.algorithm);
+        findings.push(
+          findingFromRule(
+            rule,
+            { file, content, index: m.index, matchLength: m[0].length },
+            m.index === signingSite
+              ? {
+                  algorithm: "ECDSA",
+                  category: "signature",
+                  confidence: "medium",
+                  hndl: false,
+                  title: "Java EC key generation for inferred ECDSA use",
+                  message:
+                    "ECDSA use is inferred from this class's signature initialization. Confirm whether the generated keys also serve key agreement.",
+                }
+              : algorithms.length > 1 || built
+                ? { confidence: "medium" }
+                : {},
+          ),
+        );
+      }
     });
 
+    eachMatch(
+      /\bECNamedCurveTable\s*\.\s*getParameterSpec\s*\(\s*"(?:secp(?:(?:192|224|256)[kr]|(?:384|521)r)1|prime256v1)"\s*\)/g,
+      content,
+      (m) => {
+        if (isCode(m.index))
+          findings.push(
+            findingFromRule(RULE_JAVA_EC_PARAMETERS, {
+              file,
+              content,
+              index: m.index,
+              matchLength: m[0].length,
+            }),
+          );
+      },
+    );
+
     eachMatch(RE_JAVA_BC, content, (m) => {
+      if (!isCode(m.index)) return;
       const rule = BC_CLASS_RULES[m[1]];
       if (!rule) return;
       findings.push(
@@ -398,6 +573,7 @@ export const javaDetector: Detector = {
     // `new <Class>(` form already handled above, so this only adds the missed
     // 448/25519 Kotlin-style matches — no double-counting.
     eachMatch(RE_JAVA_BC_CURVE, content, (m) => {
+      if (!isCode(m.index)) return;
       const rule = BC_CURVE_CLASS_RULES[m[1]];
       if (!rule) return;
       findings.push(
@@ -408,6 +584,7 @@ export const javaDetector: Detector = {
     // Bare (Kotlin-form) constructor calls to the non-curve BC classes — same rules
     // as the `new` form, routed via BC_CLASS_RULES.
     eachMatch(RE_JAVA_BC_BARE, content, (m) => {
+      if (!isCode(m.index)) return;
       const rule = BC_CLASS_RULES[m[1]];
       if (!rule) return;
       findings.push(

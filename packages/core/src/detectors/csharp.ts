@@ -10,15 +10,10 @@
  * forgeable by a quantum attacker.
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
+import { codePosition } from "../comments.js";
 import { CSHARP_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cwe.js";
 
-const RE_CS_RSA =
-  /\bRSA\.Create\s*\(|\bnew\s+RSACryptoServiceProvider\s*\(|\bnew\s+RSACng\s*\(|\bnew\s+RSAOpenSsl\s*\(/g;
-const RE_CS_ECDSA = /\bECDsa\.Create\s*\(|\bnew\s+ECDsaCng\s*\(|\bnew\s+ECDsaOpenSsl\s*\(/g;
-const RE_CS_ECDH =
-  /\bECDiffieHellman\.Create\s*\(|\bnew\s+ECDiffieHellmanCng\s*\(|\bnew\s+ECDiffieHellmanOpenSsl\s*\(/g;
-const RE_CS_DSA = /\bDSA\.Create\s*\(|\bnew\s+DSACryptoServiceProvider\s*\(|\bnew\s+DSACng\s*\(/g;
 // Insecure TLS configuration (.NET). Mirrors source.ts's tlsDetector split of a
 // cert-verification-disabled rule (tls-reject-unauthorized) and a legacy-version
 // rule (tls-legacy-version) for the equivalent C# idioms:
@@ -76,7 +71,7 @@ const RULE_CS_RSA: RuleMeta = {
 const RULE_CS_ECDSA: RuleMeta = {
   id: "csharp-ecdsa",
   title: "C# ECDSA signature",
-  description: "System.Security.Cryptography ECDsa.Create / ECDsaCng",
+  description: "System.Security.Cryptography ECDsa.Create / ECDsaCng or BouncyCastle ECDsaSigner",
   category: "signature",
   severity: "high",
   confidence: "high",
@@ -209,6 +204,51 @@ const RULE_CS_BC_DH: RuleMeta = {
     "Finite-field Diffie-Hellman (BouncyCastle) is broken by Shor's algorithm (harvest-now-decrypt-later).",
 };
 
+// Match aliases against the exact .NET namespace, including aliases that
+// shadow a conventional provider name. Keep factory and constructor forms
+// separate so a user-defined class with a similar name stays out of the report.
+const CS_FACTORIES = new Map<string, RuleMeta>([
+  ["RSA", RULE_CS_RSA],
+  ["ECDsa", RULE_CS_ECDSA],
+  ["ECDiffieHellman", RULE_CS_ECDH],
+  ["DSA", RULE_CS_DSA],
+]);
+const CS_PROVIDERS = new Map<string, RuleMeta>([
+  ["RSACng", RULE_CS_RSA],
+  ["RSAOpenSsl", RULE_CS_RSA],
+  ["RSACryptoServiceProvider", RULE_CS_RSA],
+  ["ECDsaCng", RULE_CS_ECDSA],
+  ["ECDsaOpenSsl", RULE_CS_ECDSA],
+  ["ECDiffieHellmanCng", RULE_CS_ECDH],
+  ["ECDiffieHellmanOpenSsl", RULE_CS_ECDH],
+  ["DSACng", RULE_CS_DSA],
+  ["DSAOpenSsl", RULE_CS_DSA],
+  ["DSACryptoServiceProvider", RULE_CS_DSA],
+]);
+const DOTNET_PREFIX = "System.Security.Cryptography.";
+const BC_SIGNERS = "Org.BouncyCastle.Crypto.Signers";
+function csharpBindings(content: string, isCode: (offset: number) => boolean) {
+  const aliases = new Map<string, string>();
+  let bc = false;
+  eachMatch(/\busing\s+(?:(\w+)\s*=\s*)?(?:global::)?([\w.]+)\s*;/g, content, (m) => {
+    if (!isCode(m.index)) return;
+    if (m[1]) aliases.set(m[1], m[2]);
+    else if (m[2] === BC_SIGNERS) bc = true;
+  });
+  return (name: string, factory: boolean) => {
+    const qualified = aliases.get(name) ?? name;
+    if (
+      !factory &&
+      (qualified === BC_SIGNERS + ".ECDsaSigner" || (bc && qualified === "ECDsaSigner"))
+    )
+      return RULE_CS_ECDSA;
+    const type = qualified.startsWith(DOTNET_PREFIX)
+      ? qualified.slice(DOTNET_PREFIX.length)
+      : qualified;
+    return (factory ? CS_FACTORIES : CS_PROVIDERS).get(type);
+  };
+}
+
 /** Detects classical asymmetric crypto in C# (System.Security.Cryptography). */
 export const csharpDetector: Detector = {
   id: "csharp-crypto",
@@ -238,12 +278,20 @@ export const csharpDetector: Detector = {
           findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
         ),
       );
-    // ECDSA / ECDH before RSA/DSA so the specific EC factories win.
-    add(RE_CS_ECDSA, RULE_CS_ECDSA);
-    add(RE_CS_ECDH, RULE_CS_ECDH);
-    add(RE_CS_RSA, RULE_CS_RSA);
-    add(RE_CS_DSA, RULE_CS_DSA);
-    // Insecure TLS configuration (disjoint from the crypto factories above).
+    const isCode = codePosition(file, content);
+    const resolve = csharpBindings(content, isCode);
+    eachMatch(
+      /\bnew\s+(?:global::)?([\w.]+)\s*\(|(?<![\w.])(?:global::)?([\w.]+)\s*\.\s*Create\s*\(/g,
+      content,
+      (m) => {
+        const rule = resolve(m[1] ?? m[2], !!m[2]);
+        if (rule && isCode(m.index))
+          findings.push(
+            findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
+          );
+      },
+    );
+
     add(RE_CS_TLS_CERT_VALIDATION, RULE_CS_TLS_CERT);
     add(RE_CS_TLS_LEGACY_VERSION, RULE_CS_TLS_LEGACY);
     // Identifier-form JWT/JOSE signature algorithms (Microsoft.IdentityModel).

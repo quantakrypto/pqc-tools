@@ -260,3 +260,194 @@ test("writing a baseline still reports skipped Python audits", async (t) => {
   assert.match(err, /pyproject\.toml skipped/);
   assert.match(err, /wrote baseline/);
 });
+
+test("v2 emit and verify bind a native source scan and reject tampered bytes", async (t) => {
+  const dir = await makeCryptoFixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, "qscan-v1.json");
+  const manifest = join(dir, "manifest.json");
+  const profiles = join(dir, "profiles.json");
+  await writeFile(
+    profiles,
+    await readFile(new URL("../../core/test/fixtures/agility/profiles.json", import.meta.url)),
+  );
+  const flags = [
+    "--repository",
+    "example/project",
+    "--commit",
+    "1234",
+    "--profiles",
+    profiles,
+    "--expires-at",
+    new Date(Date.now() + 86400000).toISOString(),
+  ];
+  const emit = ["crypto-agility", "emit", dir, "--manifest-version", "2", ...flags, "-o", manifest];
+  const verify = ["crypto-agility", "verify", manifest, "--source", source, ...flags];
+  const result = await capture(() => main(emit));
+  assert.equal(result.code, 0, result.err);
+  const v1 = await readFile(source, "utf8");
+  const v2 = JSON.parse(await readFile(manifest, "utf8"));
+  assert.equal(JSON.parse(v1).subject.repository, "example/project");
+  assert.ok(
+    v2.observations.some((o) => o.capability === "source-uses:RSA" && o.method === "inferred"),
+  );
+  assert.equal(v2.observations.at(-1).value, "unknown");
+  assert.equal((await capture(() => main(["crypto-agility", "validate", manifest]))).code, 0);
+  const checked = await capture(() => main(verify));
+  assert.equal(checked.code, 0, checked.err);
+  assert.match(checked.out, /unverified/);
+  assert.equal((await capture(() => main(emit))).code, 2);
+  assert.equal(await readFile(source, "utf8"), v1);
+  await writeFile(source, v1 + " ");
+  assert.equal((await capture(() => main(verify))).code, 1);
+  assert.equal((await capture(() => main(["crypto-agility", "verify", manifest]))).code, 2);
+});
+
+test("v2 conversion matches the reference output and preserves every original input", async (t) => {
+  const dir = await makeCleanFixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fixture = (name: string) =>
+    readFile(new URL("../../core/test/fixtures/agility/" + name, import.meta.url));
+  const source = join(dir, "original.json");
+  const profiles = join(dir, "profiles.json");
+  await writeFile(source, await fixture("qscan-v1.txt"));
+  await writeFile(profiles, await fixture("profiles.json"));
+  const args = [
+    "crypto-agility",
+    "emit",
+    "--manifest-version=2",
+    "--source",
+    source,
+    "--repository",
+    "quantakrypto/test-fixture",
+    "--commit",
+    "1".repeat(40),
+    "--profiles",
+    profiles,
+    "--expires-at",
+    "2026-10-13T00:00:00Z",
+  ];
+  const result = await capture(() => main(args));
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(Buffer.from(result.out), await fixture("qscan-v2.txt"));
+  for (const extra of [
+    ["--hybrid-kex"],
+    [dir],
+    ["-o", source],
+    ["-o", profiles],
+    ["-o", join(dir, "qscan-v1.json")],
+  ]) {
+    assert.equal((await capture(() => main([...args, ...extra]))).code, 2);
+  }
+  const target = join(dir, "v2.json");
+  assert.equal((await capture(() => main([...args, "-o", target]))).code, 0);
+  assert.deepEqual(await readFile(target), await fixture("qscan-v2.txt"));
+  assert.deepEqual(await readFile(join(dir, "qscan-v1.json")), await readFile(source));
+  assert.deepEqual(await readFile(source), await fixture("qscan-v1.txt"));
+  assert.deepEqual(await readFile(profiles), await fixture("profiles.json"));
+  assert.equal((await capture(() => main([...args, "-o", join(dir, "other.json")]))).code, 2);
+  await writeFile(target, '{"version":1,"version":2}');
+  assert.match(
+    (await capture(() => main(["crypto-agility", "validate", target]))).err,
+    /duplicate JSON member/,
+  );
+});
+
+test("diff reads saved redacted JSON offline, and does not infer resolutions from a baseline", async (t) => {
+  const root = await makeCryptoFixture();
+  const reports = await mkdtemp(join(tmpdir(), "qscan-diff-"));
+  t.after(async () => {
+    for (const dir of [root, reports]) await rm(dir, { recursive: true, force: true });
+  });
+  const before = join(reports, "before.json");
+  const after = join(reports, "after.json");
+  const base = join(reports, "baseline.json");
+  const args = [root, "--format", "json", "--no-snippets", "--output"];
+  assert.equal((await capture(() => main([...args, before]))).code, EXIT.FINDINGS);
+  assert.equal((await capture(() => main([root, "--write-baseline", base]))).code, EXIT.OK);
+  assert.equal((await capture(() => main([...args, after, "--baseline", base]))).code, EXIT.OK);
+  const diff = ["diff", before, after];
+  const partial = await capture(() => main([...diff, "--format=json"]));
+  assert.equal(partial.code, EXIT.OK, partial.err);
+  assert.equal(JSON.parse(partial.out).resolved.length, 0);
+  assert.equal(JSON.parse(partial.out).onlyBefore.length, 1);
+  await writeFile(join(root, "keys.ts"), "export const x = 1;\n");
+  assert.equal((await capture(() => main([...args, after]))).code, EXIT.OK);
+  await rm(root, { recursive: true, force: true });
+  const observed = await capture(() => main(diff));
+  assert.equal(observed.code, EXIT.OK, observed.err);
+  assert.match(observed.out, /Resolved \(1\)/);
+  assert.match(observed.out, /node-crypto-keygen/);
+  assert.doesNotMatch(observed.out, /generateKeyPairSync/);
+  assert.equal((await capture(() => main([...diff, "--format", "sarif"]))).code, EXIT.ERROR);
+  assert.equal((await capture(() => main(["diff", before, base]))).code, EXIT.ERROR);
+  await writeFile(after, '{"root":"a","root":"b"}');
+  assert.match((await capture(() => main(diff))).err, /Invalid JSON/);
+  await writeFile(after, "{ malformed private text");
+  const bad = await capture(() => main(diff));
+  assert.equal(bad.code, EXIT.ERROR);
+  assert.doesNotMatch(bad.err, /private text/);
+});
+
+test("dependencies is offline by default and preserves local evidence on optional transport failure", async (t) => {
+  const dir = await makeCleanFixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lock = join(dir, "package-lock.json");
+  const cbom = join(dir, "package.cdx.json");
+  const local = "pkg:npm/local-only@1.0.0";
+  const remote = "pkg:npm/public-demo@2.0.0";
+  const raw = JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      "": { dependencies: { "local-only": "1.0.0" } },
+      "node_modules/local-only": { version: "1.0.0", private: true },
+      "node_modules/public-demo": {
+        version: "2.0.0",
+        resolved: "https://registry.npmjs.org/public-demo/-/public-demo-2.0.0.tgz",
+      },
+    },
+  });
+  await writeFile(lock, raw);
+  await writeFile(
+    cbom,
+    JSON.stringify({
+      bomFormat: "CycloneDX",
+      specVersion: "1.6",
+      metadata: { component: { purl: local } },
+      components: [
+        {
+          type: "cryptographic-asset",
+          name: "fixture",
+          cryptoProperties: { assetType: "algorithm" },
+        },
+      ],
+    }),
+  );
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls.push(init.body);
+    throw new Error("fixture transport unavailable");
+  });
+  const args = ["dependencies", lock, "--cbom", cbom];
+  const offline = await capture(() => main(args));
+  assert.equal(offline.code, 0, offline.err);
+  assert.deepEqual(
+    JSON.parse(offline.out).packages.map((p) => p.status),
+    ["detected", "unknown"],
+  );
+  assert.equal((await capture(() => main([...args, "-o", lock]))).code, 2);
+  assert.equal((await capture(() => main([...args, "--opencbom", remote, "-o", lock]))).code, 2);
+  assert.equal(await readFile(lock, "utf8"), raw);
+  assert.equal((await capture(() => main([...args, "--opencbom", local]))).code, 2);
+  assert.equal((await capture(() => main([...args, "--opencbom"]))).code, 2);
+  assert.equal((await capture(() => main(["dependencies", "--purl", remote]))).code, 0);
+  assert.deepEqual(calls, []);
+  const failed = await capture(() => main([...args, "--opencbom", remote]));
+  assert.equal(failed.code, 2);
+  assert.match(failed.err, /incomplete/);
+  assert.deepEqual(calls, [JSON.stringify({ purls: [remote] })]);
+  const report = JSON.parse(failed.out);
+  assert.equal(report.lookup.complete, false);
+  assert.equal(report.packages[0].status, "detected");
+  assert.equal(report.packages[1].reason, "lookup-failed");
+});

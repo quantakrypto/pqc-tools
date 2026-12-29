@@ -8,6 +8,18 @@
  * to the original stub file.
  */
 export * from "./types.js";
+export type {
+  DetectorPlugin,
+  DetectorPluginMatch,
+  DetectorPluginRule,
+} from "./trusted-detectors.js";
+export {
+  parseDetectorPack,
+  compileDetectorPacks,
+  type DetectorPack,
+  type DetectorPackRule,
+} from "./plugins.js";
+export { describeCoverage, findingConfidenceCounts } from "./coverage.js";
 
 // Tool version, surfaced in reports. Keep in sync with package.json.
 export { VERSION } from "./version.js";
@@ -17,6 +29,8 @@ export type { SarifLog } from "./report.js";
 
 // Core orchestration + built-in detector set.
 export { scan, detectors, detectFile, compareFindings } from "./scan.js";
+export { compareScans, formatScanComparison } from "./compare.js";
+export type { ScanComparison, FindingOccurrence, AssetChange } from "./compare.js";
 
 // Snippet-level fix verification (shared by MCP verify_fix + remediation).
 export { verifyFix, languageToExtension } from "./verify.js";
@@ -130,6 +144,7 @@ export {
 } from "./detect-utils.js";
 
 // Inventory + readiness score.
+export { inventoryFile } from "./inventory-scan.js";
 export { buildInventory } from "./inventory.js";
 
 // Vulnerable-dependency database (the manifest scanner is used internally by scan()).
@@ -254,3 +269,25 @@ export {
   CWE_HARDCODED_KEY,
   CWE_RISKY_PRIMITIVE,
 } from "./cwe.js";
+
+export { parseBoundedJson } from "./bounded-json.js";
+export {
+  buildCryptoAgilityManifestV2,
+  encodeCryptoAgilityManifestV2,
+  validateCryptoAgilityManifestV2,
+  verifyCryptoAgilityManifestV2,
+} from "./crypto-agility-v2.js";
+export type {
+  CryptoAgilityBinding,
+  CryptoAgilityManifestV2,
+  CryptoAgilityProfileV2,
+  CryptoAgilityV2Options,
+} from "./crypto-agility-v2.js";
+
+export { buildDependencyInventory } from "./dependency-inventory.js";
+export type {
+  DependencyCryptoAsset,
+  DependencyCryptoRecord,
+  DependencyInventory,
+  DependencyOccurrence,
+} from "./dependency-inventory.js";

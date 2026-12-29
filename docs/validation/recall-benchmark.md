@@ -1,203 +1,85 @@
-# Recall benchmark — false-negative depth over real-world crypto
+# Recall benchmark for idiomatic source code
 
-This is the companion to the [detection benchmark](detection-benchmark.md). That
-one scores precision/recall on a small, curated corpus and **gates it at 1.000** —
-but its corpus is, by design, tuned to the detectors' documented lexical contract,
-so (as its own caveats admit) it says nothing about **recall over messy,
-real-world code**.
-
-This benchmark fills that gap. It answers a harder question: *of the
-quantum-vulnerable cryptography that actually appears in idiomatic code across all
-eight benchmark-corpus languages, how much does the scanner catch?* The number is an
-honest lower bound, and the false negatives it enumerates are the actionable
-output — the roadmap for closing detector gaps.
-
-Executed by [`packages/core/test/recall.test.ts`](../../packages/core/test/recall.test.ts)
-as part of the normal test suite. Set `RECALL_DEBUG=1` to dump per-file found
-families for calibration.
+This benchmark measures how often the scanner surfaces an expected occurrence when calls use aliases, wrappers, uncommon libraries or constructed names. The companion [detection benchmark](detection-benchmark.md) measures precision and recall against a separate corpus tuned to the documented detection rules. Both run in the core test suite.
 
 ## The corpus
 
-`packages/core/test/benchmark/recall/` — **85 labeled files, 166 expected crypto
-occurrences**, one subdirectory per language (`js python go java csharp rust ruby
-c`). Unlike the tuned corpus, it is deliberately built to be **hard**: real,
-idiomatic library usage, including aliased imports, wrapper indirection, uncommon
-APIs, crypto in config/manifest/PEM material, and adversarially-formatted call
-sites (algorithm names built from constants, `StringBuilder`, `const_get`, split
-across lines).
-
-Two honesty rules govern it:
-
-1. **Ground truth is labeled by what the crypto _truly is_** ([`recall-labels.json`](../../packages/core/test/benchmark/recall-labels.json)),
-   independent of what the detectors happen to match. Each occurrence carries a
-   `family` and a `difficulty` (`canonical | aliased | uncommon | config |
-   adversarial`). A missed detection is therefore a genuine false negative.
-2. **The corpus was written blind to the detector source** (each language builder
-   was instructed not to read the detectors), so it is not tuned to pass.
+The [recall corpus](../../packages/core/test/benchmark/recall/) has **88 labeled files and 176 expected occurrences** across JavaScript, Python, Go, Java, C#, Rust, Ruby and C. The original authors wrote fixtures without consulting the detectors. [Ground truth](../../packages/core/test/benchmark/recall-labels.json) describes the intended family of each operation and assigns a difficulty category independently of the scanner. As detectors improve against known examples, this corpus serves as a regression check. A new repository can expose different blind spots.
 
 ## The metric
 
-**Detection recall.** For each expected occurrence in a file we ask: *did the
-scanner surface any finding for it?* Matching is greedy multiset per file, on the
-crypto **family** (RSA, DH, ECDH, ECDSA, DSA, EdDSA, X25519, X448, secp256k1, and
-the structural families TLS/SSH/DEP) — not on `ruleId`, so it is robust to which
-rule fired. Two deliberate rules:
+[The scorer](../../packages/core/test/recall.test.ts) matches expected and reported families within each file. It consumes each finding at most once, matching exact families before applying two allowances.
 
-- A finding the scanner produced but **could not classify** (`algorithm:
-  unknown` — e.g. a one-shot sign, a JWT `alg`, a PEM public key) still counts as
-  a detection: the crypto _was_ surfaced to the user, which is what recall
-  measures. Family-classification accuracy is a separate, stricter concern.
-- A **secp256k1** use caught under the generic EC family (ECDSA/ECDH) counts —
-  the curve was flagged even if not named. Exact families are matched first so a
-  permissive family never steals a finding a stricter expected needed.
+- A finding with an unknown algorithm, such as a generic public key or one-shot signature, can count as a detection. The scorecard reports this count separately.
+- A secp256k1 expectation can match a generic ECDSA or ECDH finding.
 
-```
+```text
 recall = detected / (detected + missed)
 ```
 
-This is **not** gated at 1.000 — real-world recall < 1 is expected. The floor
-assertion (`RECALL_FLOOR`) sits just below the measured value as a regression
-guard; the enumerated false negatives are the point.
-
-The overall floor is not enough on its own: one language could collapse while the
-others hold the aggregate up. So the benchmark also carries a **per-language floor**
-(`PER_LANGUAGE_FLOOR`), each set ~0.06–0.10 below that language's measured recall,
-and every supported language must both **have** a floor and **clear** it. A new
-language with no declared floor fails the test loudly, so detector parity stays a
-per-language commitment rather than an aggregate that can hide a weak language.
+This metric does not measure family accuracy, exact source locations or false positives. Matching by file can also associate a label with a different call of the same family. The [source binding tests](../../packages/core/test/source-bindings.test.ts) check call sites and negative cases independently. The current corpus checks every labeled occurrence and limits unclassified matches to three. Each new language needs a floor.
 
 ## Current measured results
 
-2026-07-15, `@quantakrypto/core`, after closing the cross-language TLS gap, the
-library-form gaps, and the gaps a real-repo validation run surfaced (initial
-baseline was 0.645):
+**176 of 176 expected occurrences detected.** Three matches rely on the existing unknown-family allowance. Two are JavaScript one-shot signature operations with externally supplied keys. The third is a truncated public key in a C header. Two EC operations use the existing family-level allowance for secp256k1. The scanner can trace signing intent without proving the curve. This is a fixed-corpus result. The previous runs found 149 and then 169 occurrences. Separate site and negative tests exercise cases the file-level score cannot distinguish.
 
-**Overall: detection recall 0.847** (149 / 176; 10 caught unclassified; 27 false
-negatives).
+| Difficulty | Detected | Missed | Recall |
+| --- | ---: | ---: | ---: |
+| Canonical | 37 | 0 | 1.000 |
+| Aliased | 19 | 0 | 1.000 |
+| Uncommon | 46 | 0 | 1.000 |
+| Config | 55 | 0 | 1.000 |
+| Adversarial | 19 | 0 | 1.000 |
 
-| By difficulty | recall |
-| ------------- | ------ |
-| config        | 1.000  |
-| uncommon      | 0.913  |
-| canonical     | 0.892  |
-| adversarial   | 0.474  |
-| aliased       | 0.474  |
+| Language | Detected | Missed | Recall |
+| --- | ---: | ---: | ---: |
+| C | 15 | 0 | 1.000 |
+| C# | 18 | 0 | 1.000 |
+| Go | 25 | 0 | 1.000 |
+| Java | 27 | 0 | 1.000 |
+| JavaScript | 22 | 0 | 1.000 |
+| Python | 26 | 0 | 1.000 |
+| Ruby | 25 | 0 | 1.000 |
+| Rust | 18 | 0 | 1.000 |
 
-The shape is the finding: the scanner catches **config** (1.00), **uncommon**
-(0.90), and **canonical** (0.89) idioms well, and is bounded where the algorithm
-identity is **obscured** — `aliased` (0.47, renamed imports / wrappers) and
-`adversarial` (0.47, algorithm names assembled at runtime). Those two bands are
-the lexical ceiling, and they are where the residual 27 false negatives live.
+## Resolving the seven previous misses
 
-**Import-alias resolution** now follows renamed imports so an aliased call still
-detects, lifting `aliased` 0.32 → 0.47 (overall 0.824 → 0.847) with precision
-held at 1.000:
+- C tracks possible key types through a shared helper and preserves both X25519 and X448 as options.
+- Go recognizes SSH host-key preferences built with `append` and key parsing by an imported SSH package. The key bytes still determine the signing algorithm.
+- Java resolves bounded literal builder expressions and qualifies a possible EC signing purpose in a dedicated verifier. A mixed or unclear purpose retains conservative treatment.
+- Ruby follows static joins from frozen name registries and bounded literal dispatch through supported OpenSSL factories.
 
-- **JS/TS** — `import { generateKeyPairSync as gk } from 'node:crypto'` and the
-  CommonJS `const { createECDH: mk } = require(...)` destructure-rename, for the
-  keygen / ECDH / DH constructors.
-- **Python** — module aliases `from ...asymmetric import rsa as _rsa` (and
-  comma-separated / PyCryptodome `import ...RSA as _R`), resolving
-  `_rsa.generate_private_key(` / `_ec.ECDSA(` / `_ec.ECDH(` / `_R.generate(`.
-- **Rust** — braced/renamed `use x25519_dalek::{EphemeralSecret as
-  MontgomerySecret}` (and `x448`, `ed25519_dalek`), resolving the aliased type's
-  construction call (`MontgomerySecret::random_from_rng(`). This also added the
-  `x448` crate to the catalog.
+After these changes, both original benchmarks passed before further classification refinements. The separate precision corpus has one corrected family annotation. Its Rust fixture explicitly imports `ed25519_dalek::{SigningKey}`, so the same `rust-signingkey-bare` occurrence now requires `EdDSA`. The recall corpus and both scoring algorithms are unchanged.
 
-Aliases in the remaining languages (Java/Ruby renames) and runtime name-assembly
-in the `adversarial` band are the residual gap.
+## Earlier improvements
 
-## What the false negatives tell us
-
-Grouping the 59 misses by root cause separates the *closable* gaps from the
-*lexical ceiling*:
-
-**Closable detector gaps:**
-
-- ✅ **Classical TLS key-exchange config, all languages** (was ~11 misses,
-  **closed**). A language-agnostic `tls-classical-kex` detector now flags classical
-  cipher suites (`ECDHE-RSA`, `ECDHE-ECDSA`, `DHE-RSA`, `TLS_ECDHE_*`) — the
-  Shor-broken key exchange the legacy-*version* rule missed. This lifted config
-  recall 0.74 → 0.96 and overall 0.645 → 0.711 (the audit's "cross-language TLS"
-  gap).
-- ✅ **Library/identifier forms** (was ~15 misses, **closed**): Go/Rust JWT
-  `SigningMethodRS256` / `Algorithm::RS256` identifier forms; libsodium
-  `crypto_sign_ed25519_keypair`; the `ed25519`/`rbnacl` Ruby gems; BouncyCastle
-  `Ed25519`/`X25519`/`X448`/DH lightweight classes in Java/C#; and the
-  `cloudflare/circl` + decred `secp256k1/v4` Go modules in the dependency catalog.
-  This lifted uncommon recall 0.66 → 0.90 and overall 0.711 → 0.813.
-- ✅ **Real-repo validation gaps** (`0.813 → 0.824`). Running qscan over four real
-  OSS repos (golang-jwt, paramiko, panva/jose, gin) surfaced holes the authored
-  corpus lacked, now closed with a corpus case each: **x509/PEM key parsing**
-  (`x509.Parse*`, not just keygen — Go), **RSA-OAEP key transport** (JOSE JWE
-  `alg`), and **classical SSH key exchange** (`diffie-hellman-group*` /
-  `ecdh-sha2-*` / `curve25519-sha256`). The same run also fixed three false-positive
-  classes — algorithm identifiers inside string literals (Go error messages),
-  documentation prose (`.rst`/`.md`), and Python docstrings (PEM keys still caught)
-  — and taught the readiness score to down-weight test/fixture paths. See
-  [Real-world validation](#real-world-validation) below.
-
-**The lexical ceiling (documented, not chased) — where the residual 31 FNs live:**
-
-- **Algorithm identity constructed at runtime** — `"Ed" + "25519"`, `append("R")
-  .append("s").append("a")`, `const_get('DSA')`, `string.Concat(...)`, curve names
-  resolved from a config table. A regex scanner cannot follow arbitrary string
-  construction; catching these would need dataflow. Surfaced honestly as the
-  `adversarial` recall (0.47).
-- **Import aliasing / re-export** — `import rsa as _rsa`, `generateKeyPairSync as
-  gk`, dot-imports. The call is renamed away from the token the rule keys on.
-- **Family-classification nuance** — a couple of residual FNs are cases where the
-  crypto *was* detected but under a sibling family: an EC key generated for ECDSA
-  signing is flagged as `ECDH` (EC keygen is ambiguous, so the scanner reports the
-  key-agreement/HNDL family). The metric counts these strictly as misses of the
-  labeled family; the underlying key was surfaced.
-
-The benchmark exists so these numbers move deliberately, with evidence, rather
-than being asserted.
+Classical TLS configuration detection raised the initial score from 0.645 to 0.711. JWT identifiers, libsodium, Ruby gems, BouncyCastle classes and Go dependencies raised it to 0.813. The real-repository checks below added Go key parsing, JOSE key transport and SSH key exchange examples, bringing recall to 0.824. Aliased Node, Python and Rust imports raised it to 0.847 before the current improvements.
 
 ## Real-world validation
 
-The authored corpus measures recall on idioms we thought to write. To check what
-it *missed*, qscan was run over four real OSS repos and the findings audited by
-hand:
+An earlier manual review of four repositories found cases missing from the original corpus. These are historical samples. The current detector changes were checked locally against both corpora.
 
-| repo | precision (sampled) | what it exposed |
+| Repository | Sampled precision | What the review found |
 | --- | --- | --- |
-| gin (general Go app) | 7/7, 0 FP | readiness score too harsh on test-only findings |
-| panva/jose (JS JOSE) | ~100% | RSA-OAEP key transport entirely missed |
-| golang-jwt (Go) | ~90% | x509/PEM key-parsing layer missed; FPs from identifiers in error strings |
-| paramiko (Py SSH) | ~83% | finite-field DH kex missed; FPs on docstrings + `.rst` prose |
+| gin | 7/7 | Test-only findings weighed too heavily in the readiness score |
+| panva/jose | ~100% | Missing RSA-OAEP key transport |
+| golang-jwt | ~90% | Missing X.509 and PEM parsing, with extra findings in error messages |
+| paramiko | ~83% | Missing finite-field DH key exchange, with extra findings in docstrings and prose |
 
-Every gap above is now closed and pinned by a benchmark case — three recall
-positives (`recall/go/x509_keyutils.go`, `recall/js/jose-rsa-oaep.ts`,
-`recall/python/ssh_kex_prefs.py`) and three tuned-corpus negatives that keep the
-precision fixes from regressing (`negative/go-jwt-in-string.go`,
-`negative/ssh-doc-prose.rst`, `negative/python-docstring-crypto.py`). The
-precision fixes: a **code-only string guard** (identifier rules don't fire inside
-string literals), a **doc-file skip** (SSH/TLS/cert token rules don't scan
-`.rst`/`.md`), and **Python-docstring suppression** for token rules (PEM key
-material inside a docstring is still caught). On the real repos this took
-`ssh-public-key` on paramiko from 113 → 91 findings (22 prose/doc FPs removed) with
-zero real keys lost, and gin's readiness from 40 → 81.
-
-The lesson: an authored recall corpus is necessary but not sufficient — a
-periodic real-code run is the only thing that finds the idioms you didn't imagine.
+The review added `recall/go/x509_keyutils.go`, `recall/js/jose-rsa-oaep.ts` and `recall/python/ssh_kex_prefs.py`. The tuned corpus gained `negative/go-jwt-in-string.go`, `negative/ssh-doc-prose.rst` and `negative/python-docstring-crypto.py`. Earlier fixes for prose and docstrings removed 22 extra SSH findings from the paramiko sample, reducing the count from 113 to 91. Test and fixture weighting changed the gin sample's readiness score from 40 to 81.
 
 ## Reproducing
 
+Run the benchmark from the repository root. Set `RECALL_DEBUG=1` to see the families detected in each file.
+
 ```bash
-# from the repo root
 node --import tsx --test packages/core/test/recall.test.ts
-# with the per-file family dump:
 RECALL_DEBUG=1 node --import tsx --test packages/core/test/recall.test.ts
 ```
 
 ## Updating
 
-When you add a real-world idiom or close a gap:
-
-1. Add corpus file(s) under `recall/<lang>/` and the matching `recall-labels.json`
-   entry (label by the true crypto, not by what you think the detector does).
-2. Run the benchmark, read the printed scorecard + false-negative list.
-3. Update the **measured** numbers above.
-4. Only then raise `RECALL_FLOOR`, keeping it just below the new measured value.
+1. Add fixtures under `recall/<lang>/` and label the intended operations independently of the detector output in `recall-labels.json`.
+2. Run the benchmark and inspect the scorecard and missed occurrences.
+3. Update the measured numbers above.
+4. Raise the regression floors when the measurements support a tighter threshold.

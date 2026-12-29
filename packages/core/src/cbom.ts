@@ -1,7 +1,7 @@
 /**
  * CBOM (Cryptographic Bill of Materials) export — CycloneDX 1.6 with
  * `cryptographic-asset` components. Turns a {@link ScanResult} into a
- * machine-readable inventory of the classical cryptographic assets discovered,
+ * machine-readable inventory of both findings and independently observed assets,
  * for compliance / supply-chain tooling.
  *
  * Reference: CycloneDX 1.6 cryptography properties
@@ -10,11 +10,17 @@
  * `related-crypto-material` (private/public key material), or `protocol` (TLS) —
  * and we emit one `cryptographic-asset` component per distinct
  * (assetType, algorithm, discriminator), with occurrence evidence pointing back
- * at the findings. Every asset carries the quantum posture flags.
+ * at the scan. Every asset carries the quantum posture flags.
  */
 import { createHash } from "node:crypto";
 
-import type { AlgorithmFamily, Finding, FindingCategory, ScanResult } from "./types.js";
+import type {
+  Finding,
+  FindingCategory,
+  InventoryAsset,
+  ScanResult,
+  SourceLocation,
+} from "./types.js";
 import { VERSION } from "./version.js";
 
 /** A CycloneDX 1.6 cryptographic bill of materials (kept permissive). */
@@ -114,15 +120,18 @@ function classifyAsset(f: Finding): {
   return { assetType: "algorithm", discriminator: primitiveFor(f.category) };
 }
 
-/**
- * Every CBOM asset here is derived from a quantakrypto finding, and the detectors
- * only ever fire on classical (Shor-broken) public-key crypto — so an asset is
- * quantum-vulnerable by construction, even when the exact family couldn't be
- * pinned down (`unknown`). Reporting `false` for `unknown` mislabeled
- * definitionally-classical findings as safe (audit: crypto #6).
- */
-function isQuantumVulnerable(_algorithm: AlgorithmFamily): boolean {
-  return true;
+/** Select only a primitive justified by the inventoried name. */
+function inventoryPrimitive(asset: InventoryAsset): string {
+  switch (asset.kind) {
+    case "key-agreement":
+      return "key-agree";
+    case "symmetric":
+      if (/^(?:AES(?:-\d+)?|3DES)$/i.test(asset.algorithm)) return "block-cipher";
+      if (/^(?:ChaCha20|RC4)$/i.test(asset.algorithm)) return "stream-cipher";
+      return "other";
+    default:
+      return asset.kind;
+  }
 }
 
 /**
@@ -132,7 +141,7 @@ function isQuantumVulnerable(_algorithm: AlgorithmFamily): boolean {
  * 0 when the family is unknown. Reported so a CBOM doesn't imply these primitives
  * have zero classical strength today.
  */
-function classicalSecurityLevelFor(algorithm: AlgorithmFamily): number {
+function classicalSecurityLevelFor(algorithm: string): number {
   switch (algorithm) {
     case "RSA":
     case "DH":
@@ -156,49 +165,104 @@ function bomRef(key: string): string {
   return `crypto:${createHash("sha256").update(key, "utf8").digest("hex").slice(0, 16)}`;
 }
 
-/**
- * Build a CycloneDX 1.6 CBOM from a scan result. One component per distinct
- * (algorithm + primitive) pair, with occurrence evidence (file:line) per
- * finding. Output is deterministic (components and occurrences are sorted).
- */
-export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
-  // Group findings by (assetType | algorithm | discriminator) so each distinct
-  // cryptographic asset — an algorithm usage, a certificate, key material, or a
-  // protocol — becomes its own component.
-  const groups = new Map<
-    string,
-    {
-      assetType: CbomAssetType;
-      algorithm: AlgorithmFamily;
-      discriminator: string;
-      materialType?: string;
-      protocolType?: string;
-      findings: Finding[];
-    }
-  >();
+interface Group {
+  assetType: CbomAssetType;
+  algorithm: string;
+  discriminator: string;
+  materialType?: string;
+  protocolType?: string;
+  findings: Finding[];
+  observed?: InventoryAsset;
+}
 
+function locationOf({ file, line }: SourceLocation): string {
+  return `${file}:${line}`;
+}
+
+/** Finding groups carry richer type information than their inventory rollups. */
+function groupAssets(result: ScanResult<number | null>): Map<string, Group> {
+  const groups = new Map<string, Group>();
+  const covered = new Map<string, { count: number; sites: Set<string> }>();
   for (const f of result.findings) {
-    const algorithm: AlgorithmFamily = f.algorithm ?? "unknown";
+    const algorithm = f.algorithm ?? "unknown";
     const cls = classifyAsset(f);
     const key = `${cls.assetType}|${algorithm}|${cls.discriminator}`;
-    let g = groups.get(key);
-    if (!g) {
-      g = { ...cls, algorithm, findings: [] };
-      groups.set(key, g);
-    }
-    g.findings.push(f);
+    const group = groups.get(key) ?? { ...cls, algorithm, findings: [] as Finding[] };
+    group.findings.push(f);
+    groups.set(key, group);
+    const seen = covered.get(algorithm) ?? { count: 0, sites: new Set<string>() };
+    seen.count++;
+    seen.sites.add(locationOf(f.location));
+    covered.set(algorithm, seen);
   }
 
+  for (const asset of result.inventory.assets ?? []) {
+    const { algorithm } = asset;
+    // The inventory also includes findings that a caller may have baselined
+    // since scanning. Retain evidence absent from the visible finding set.
+    const seen = asset.posture === "quantum-vulnerable" ? covered.get(algorithm) : undefined;
+    const locations = seen
+      ? asset.locations.filter((loc) => !seen.sites.has(locationOf(loc)))
+      : asset.locations;
+    const count = Math.max(asset.count - (seen?.count ?? 0), locations.length);
+    if (!count) continue;
+    const discriminator = inventoryPrimitive(asset);
+    const key = asset.parameterSet
+      ? JSON.stringify(["algorithm", algorithm, discriminator, asset.parameterSet])
+      : `algorithm|${algorithm}|${discriminator}`;
+    const group: Group = groups.get(key) ?? {
+      assetType: "algorithm",
+      algorithm,
+      discriminator,
+      findings: [],
+    };
+    const prior = group.observed;
+    group.observed = {
+      ...asset,
+      count: count + (prior?.count ?? 0),
+      locations: [...(prior?.locations ?? []), ...locations],
+    };
+    groups.set(key, group);
+  }
+  return groups;
+}
+
+export const COUNT_PROP = "quantakrypto:occurrenceCount";
+
+/** Family names already containing a parameter (AES-256, named groups) stay unchanged. */
+function componentAlgorithm({ algorithm, observed }: Group): string {
+  const parameter = observed?.parameterSet;
+  if (!parameter || algorithm.endsWith("-" + parameter) || algorithm === parameter + " (hybrid)")
+    return algorithm;
+  if (algorithm === "SHA-2 (384/512)") return `SHA-${parameter}`;
+  const suffix = " (pre-standard)";
+  if (algorithm.endsWith(suffix))
+    return `${algorithm.slice(0, -suffix.length)}-${parameter}${suffix}`;
+  return `${algorithm}-${parameter}`;
+}
+
+/** Build a CycloneDX 1.6 CBOM with stable component IDs and source-free evidence. */
+export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
+  const groups = groupAssets(result);
   const components: CbomComponent[] = [...groups.entries()]
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
     .map(([key, g]) => {
-      const occurrences = g.findings
-        .map((f) => ({
-          location: `${f.location.file}:${f.location.line}`,
-          ...(f.cwe ? { additionalContext: f.cwe } : {}),
-        }))
-        .sort((a, b) => (a.location < b.location ? -1 : a.location > b.location ? 1 : 0));
-
+      const sites = new Map<string, string>();
+      for (const { location, cwe } of g.findings) {
+        const site = locationOf(location);
+        const code = cwe && /^CWE-\d+$/.test(cwe) ? cwe : "";
+        if (!sites.has(site) || code > sites.get(site)!) sites.set(site, code);
+      }
+      for (const loc of g.observed?.locations ?? []) {
+        const site = locationOf(loc);
+        if (!sites.has(site)) sites.set(site, "");
+      }
+      const occurrences = [...sites.keys()].sort().map((location) => ({
+        location,
+        ...(sites.get(location) ? { additionalContext: sites.get(location) } : {}),
+      }));
+      const posture = g.findings.length ? "quantum-vulnerable" : g.observed!.posture;
+      const count = g.findings.length + (g.observed?.count ?? 0);
       const anyHndl = g.findings.some((f) => f.hndl);
 
       // The type-specific CycloneDX properties block + a human label for the name.
@@ -227,18 +291,24 @@ export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
           typeProps = {
             algorithmProperties: {
               primitive: g.discriminator,
-              parameterSetIdentifier: g.algorithm,
-              executionEnvironment: "software-plain-ram",
-              classicalSecurityLevel: classicalSecurityLevelFor(g.algorithm),
-              nistQuantumSecurityLevel: 0,
-              cryptoFunctions:
-                g.discriminator === "signature"
-                  ? ["sign", "verify"]
-                  : g.discriminator === "kem"
-                    ? ["encapsulate", "decapsulate"]
-                    : // CycloneDX 1.6 has no "keyagree" cryptoFunction; "other" is
-                      // the valid value for a key-agreement primitive.
-                      ["other"],
+              ...(g.observed?.parameterSet
+                ? { parameterSetIdentifier: g.observed.parameterSet }
+                : {}),
+              // Inventory mentions alone cannot establish execution environment,
+              // security strength or the operations the application performed.
+              ...(g.findings.length
+                ? {
+                    executionEnvironment: "software-plain-ram",
+                    classicalSecurityLevel: classicalSecurityLevelFor(g.algorithm),
+                    nistQuantumSecurityLevel: 0,
+                    cryptoFunctions:
+                      g.discriminator === "signature"
+                        ? ["sign", "verify"]
+                        : g.discriminator === "kem"
+                          ? ["encapsulate", "decapsulate"]
+                          : ["other"],
+                  }
+                : {}),
             },
           };
           label = g.discriminator;
@@ -248,7 +318,7 @@ export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
       return {
         type: "cryptographic-asset" as const,
         "bom-ref": bomRef(key),
-        name: `${g.algorithm} (${label})`,
+        name: `${componentAlgorithm(g)} (${label})`,
         cryptoProperties: {
           assetType: g.assetType,
           ...typeProps,
@@ -260,15 +330,22 @@ export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
         properties: [
           {
             name: "quantakrypto:quantumVulnerable",
-            value: String(isQuantumVulnerable(g.algorithm)),
+            value: String(posture === "quantum-vulnerable"),
           },
+          { name: "quantakrypto:posture", value: posture },
+          { name: COUNT_PROP, value: String(count) },
           { name: "quantakrypto:harvestNowDecryptLater", value: String(anyHndl) },
         ],
         evidence: { occurrences },
       };
     });
 
-  const serial = `urn:uuid:${stableUuid(result)}`;
+  const findingIds = result.findings
+    .map((f) =>
+      JSON.stringify([f.ruleId, f.location.file, f.location.line, f.location.column ?? 0]),
+    )
+    .sort();
+  const serial = cbomSerial([result.root, result.toolVersion || VERSION, components, findingIds]);
 
   return {
     bomFormat: "CycloneDX",
@@ -296,20 +373,8 @@ export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
   };
 }
 
-/**
- * Derive a stable UUID-shaped serial from the scan result so re-exporting the
- * same result yields the same serial number (deterministic output). Hashed over the
- * actual finding set (ruleId + location per finding), NOT just the COUNT — two scans
- * with the same number of totally different findings must not collide, since a
- * CycloneDX serialNumber identifies a specific BOM instance. Findings are already in
- * a stable order (scan.ts sorts by file/line/ruleId).
- */
-function stableUuid(result: ScanResult<number | null>): string {
-  const hash = createHash("sha256").update(`${result.root}|${result.toolVersion}`, "utf8");
-  for (const f of result.findings) {
-    hash.update(`\n${f.ruleId}@${f.location.file}:${f.location.line}:${f.location.column ?? 0}`);
-  }
-  const h = hash.digest("hex");
-  // Shape as a v4-ish UUID (variant/version nibbles forced).
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+/** Stable across timestamps, sensitive to asset, count and evidence changes. */
+export function cbomSerial(content: unknown): string {
+  const h = createHash("sha256").update(JSON.stringify(content), "utf8").digest("hex");
+  return `urn:uuid:${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }

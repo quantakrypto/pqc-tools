@@ -8,6 +8,7 @@
  * path. Unknown flags are a usage error.
  */
 
+import { parseArgs as parseNodeArgs } from "node:util";
 import {
   meetsThreshold,
   SEVERITY_ORDER,
@@ -79,6 +80,10 @@ export interface QscanOptions {
   failNow: boolean;
   /** Scan minified/generated/bundled files instead of skipping them. */
   scanMinified: boolean;
+  /** Require complete coverage of the requested scan scope. */
+  requireCoverage?: boolean;
+  /** Explicit local detector pack paths. Never auto-discovered. */
+  detectorPackFiles?: string[];
   /**
    * Incremental mode: scan only the files git reports as changed
    * (`--changed`), optionally relative to {@link since}.
@@ -240,12 +245,45 @@ export interface ParsedCryptoAgilityValidate {
   file: string;
 }
 
+interface AgilityBindingArgs {
+  repository: string;
+  commit: string;
+  profiles?: string;
+  expiresAt?: string;
+}
+
+export interface ParsedCryptoAgilityEmitV2 extends AgilityBindingArgs {
+  kind: "crypto-agility-emit-v2";
+  options: QscanOptions;
+  source?: string;
+  profiles: string;
+  expiresAt: string;
+}
+
+export interface ParsedCryptoAgilityVerify extends AgilityBindingArgs {
+  kind: "crypto-agility-verify";
+  file: string;
+  source: string;
+}
+
+export interface ParsedDependencies {
+  kind: "dependencies";
+  file?: string;
+  purls: string[];
+  cboms: string[];
+  approved: string[];
+  output?: string;
+}
+
 /** Result of {@link parseArgs}: either resolved options or a meta action. */
 export type ParsedArgs =
   | ParsedRun
+  | ParsedDependencies
   | ParsedHndlInit
   | ParsedCryptoAgilityEmit
   | ParsedCryptoAgilityValidate
+  | ParsedCryptoAgilityEmitV2
+  | ParsedCryptoAgilityVerify
   | { kind: "help" }
   | { kind: "version" };
 
@@ -291,6 +329,38 @@ export function defaultOptions(): QscanOptions {
 export const DEFAULT_CACHE_FILE = ".quantakrypto-cache.json";
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
+  if (argv[0] === "dependencies") {
+    if (argv.includes("--help") || argv.includes("-h")) return { kind: "help" };
+    if (argv.includes("--version") || argv.includes("-v")) return { kind: "version" };
+    try {
+      const { positionals, values } = parseNodeArgs({
+        args: argv.slice(1),
+        allowPositionals: true,
+        strict: true,
+        options: {
+          purl: { type: "string", multiple: true },
+          cbom: { type: "string", multiple: true },
+          opencbom: { type: "string", multiple: true },
+          output: { type: "string", short: "o" },
+        },
+      });
+      const purls = values.purl ?? [];
+      if (positionals.length > 1 || !!positionals[0] === !!purls.length)
+        throw new ArgError("dependencies requires one inventory file or one or more --purl values");
+      if ((values.cbom?.length ?? 0) > 100) throw new ArgError("at most 100 local CBOM files");
+      return {
+        kind: "dependencies",
+        file: positionals[0],
+        purls,
+        cboms: values.cbom ?? [],
+        approved: values.opencbom ?? [],
+        output: values.output,
+      };
+    } catch (err) {
+      throw new ArgError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   // Subcommand dispatch: `qscan hndl <sub> …`. Only `init` exists today. `--help`
   // / `--version` anywhere still short-circuit to the meta actions (handled by
   // the shared loop below), so `qscan hndl init --help` shows help.
@@ -317,10 +387,13 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     if (sub === undefined || sub.startsWith("-")) {
       if (sub === "--help" || sub === "-h") return { kind: "help" };
       if (sub === "--version" || sub === "-v") return { kind: "version" };
-      throw new ArgError(`"crypto-agility" requires a subcommand (expected: emit, validate)`);
+      throw new ArgError(
+        `"crypto-agility" requires a subcommand (expected: emit, validate, verify)`,
+      );
     }
+    if (sub === "verify") return parseRunArgs(argv.slice(2), "verify");
     if (sub === "emit") {
-      const parsed = parseRunArgs(argv.slice(2));
+      const parsed = parseRunArgs(argv.slice(2), "emit");
       // `--help`/`--version` short-circuit; a redundant `--crypto-agility` flag on
       // the emit subcommand already yields the emit kind (returned as-is).
       if (parsed.kind !== "run") return parsed;
@@ -331,6 +404,8 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       if (rest.includes("--help") || rest.includes("-h")) return { kind: "help" };
       if (rest.includes("--version") || rest.includes("-v")) return { kind: "version" };
       const positionals = rest.filter((a) => !(a.startsWith("-") && a !== "-"));
+      if (positionals.length !== rest.length)
+        throw new ArgError("validate accepts only a local file. Use verify for source binding.");
       if (positionals.length === 0) {
         throw new ArgError(`"crypto-agility validate" requires a manifest file path`);
       }
@@ -341,13 +416,19 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       }
       return { kind: "crypto-agility-validate", file: positionals[0] as string };
     }
-    throw new ArgError(`unknown crypto-agility subcommand "${sub}" (expected: emit, validate)`);
+    throw new ArgError(
+      `unknown crypto-agility subcommand "${sub}" (expected: emit, validate, verify)`,
+    );
   }
   return parseRunArgs(argv);
 }
 
+const bindingFlags = ["--source", "--repository", "--commit", "--profiles", "--expires-at"];
+
 /** Parse the run-mode grammar (flags + a single optional positional path). */
-function parseRunArgs(argv: readonly string[]): ParsedArgs {
+function parseRunArgs(argv: readonly string[], agility?: "emit" | "verify"): ParsedArgs {
+  const binding = new Map<string, string>();
+  const flags = new Set<string>();
   const options = defaultOptions();
   const explicit = new Set<ConfigurableKey>();
   let positional: string | undefined;
@@ -389,6 +470,21 @@ function parseRunArgs(argv: readonly string[]): ParsedArgs {
       }
     };
 
+    if (flag.startsWith("-")) flags.add(flag);
+    if (
+      agility === "verify" &&
+      flag.startsWith("-") &&
+      !bindingFlags.includes(flag) &&
+      !["--help", "-h", "--version", "-v"].includes(flag)
+    )
+      throw new ArgError("unknown verify option " + flag);
+    if (agility && (bindingFlags.includes(flag) || flag === "--manifest-version")) {
+      const value = takeValue();
+      if (!value.trim() || binding.has(flag))
+        throw new ArgError("expected one nonempty value for " + flag);
+      binding.set(flag, value);
+      continue;
+    }
     switch (flag) {
       case "-h":
       case "--help":
@@ -508,6 +604,13 @@ function parseRunArgs(argv: readonly string[]): ParsedArgs {
         options.noDefaultIgnores = true;
         explicit.add("noDefaultIgnores");
         break;
+      case "--detector-pack":
+        (options.detectorPackFiles ??= []).push(takeValue());
+        break;
+      case "--require-coverage":
+        rejectInlineValue();
+        options.requireCoverage = true;
+        break;
       case "--scan-minified":
         rejectInlineValue();
         options.scanMinified = true;
@@ -621,6 +724,53 @@ function parseRunArgs(argv: readonly string[]): ParsedArgs {
   }
 
   if (positional !== undefined) options.path = positional;
+  if (binding.size || agility === "verify") {
+    const repository = binding.get("--repository");
+    const commit = binding.get("--commit");
+    const source = binding.get("--source");
+    const profiles = binding.get("--profiles");
+    const expiresAt = binding.get("--expires-at");
+    if (agility === "verify") {
+      if (!positional || !source || !repository || !commit)
+        throw new ArgError("verify requires a manifest path, --source, --repository and --commit");
+      return {
+        kind: "crypto-agility-verify",
+        file: positional,
+        source,
+        repository,
+        commit,
+        profiles,
+        expiresAt,
+      };
+    }
+    if (binding.get("--manifest-version") === "1" && binding.size === 1)
+      return { kind: "crypto-agility-emit", options };
+    if (
+      binding.get("--manifest-version") !== "2" ||
+      !repository ||
+      !commit ||
+      !expiresAt ||
+      !profiles
+    )
+      throw new ArgError(
+        "emit --manifest-version 2 requires --repository, --commit, --profiles and --expires-at",
+      );
+    if (
+      source &&
+      (positional !== undefined ||
+        [...flags].some((f) => !binding.has(f) && !["--output", "-o", "--quiet"].includes(f)))
+    )
+      throw new ArgError("--source cannot be combined with a scan path or scan options");
+    return {
+      kind: "crypto-agility-emit-v2",
+      options,
+      repository,
+      commit,
+      source,
+      profiles,
+      expiresAt,
+    };
+  }
   // `--crypto-agility` turns the whole run into a manifest emit, taking it off the
   // findings-threshold exit path entirely (the emit always exits 0).
   if (emitManifest) return { kind: "crypto-agility-emit", options };

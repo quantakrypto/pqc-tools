@@ -13,6 +13,7 @@
 
 import {
   ANALYZABLE_LANGUAGES_LABEL,
+  describeCoverage,
   defaultRegistry,
   DEP_ADVISORY_RULE,
   DEP_VULNERABLE_RULE,
@@ -160,7 +161,7 @@ export function renderHuman(
   // scanner can actually inspect for crypto (JS/TS, Python, Go, Java). When it's 0 the
   // readiness score reflects no analyzable code — say so rather than imply safe.
   const analyzedFiles = result.analyzedFiles;
-  const noAnalyzable = analyzedFiles === 0;
+  const noAnalyzable = analyzedFiles === 0 && result.coverage?.sourceEnabled !== false;
   // Partial-coverage honesty: when the analyzable subset is only a small slice of
   // what was scanned, a high score reflects that slice, not the whole tree. We
   // surface a one-line caveat next to the score so the number isn't over-trusted.
@@ -187,7 +188,13 @@ export function renderHuman(
   // Coverage diagnostics: warn when files were skipped, so a low finding count
   // isn't mistaken for a clean scan of the whole tree.
   const diag = result.diagnostics;
-  if (diag && (diag.unreadable > 0 || diag.skippedMinified > 0)) {
+  if (result.coverage) {
+    lines.push(describeCoverage(result.coverage));
+    if (result.coverage.status === "empty" && findings.length === 0) {
+      lines.push("No files were scanned. Readiness could not be assessed.");
+      return lines.join("\n");
+    }
+  } else if (diag && (diag.unreadable > 0 || diag.skippedMinified > 0)) {
     const parts: string[] = [];
     if (diag.unreadable > 0) parts.push(`${diag.unreadable} unreadable`);
     if (diag.skippedMinified > 0) parts.push(`${diag.skippedMinified} skipped (minified)`);
@@ -214,6 +221,12 @@ export function renderHuman(
       lines.push("");
       lines.push(
         `${c.dim}Next step:${c.reset} multi-language support is expanding; track coverage before relying on the score.`,
+      );
+      return lines.join("\n");
+    }
+    if (result.coverage?.status === "partial") {
+      lines.push(
+        "No findings in the scanned files. Review the coverage gaps before relying on this result.",
       );
       return lines.join("\n");
     }

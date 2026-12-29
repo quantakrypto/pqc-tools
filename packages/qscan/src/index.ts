@@ -17,6 +17,7 @@ import process from "node:process";
 import {
   buildCryptoAgilityManifest,
   buildInventory,
+  findingConfidenceCounts,
   buildReadinessReport,
   changedFiles,
   checkProvenance,
@@ -36,6 +37,9 @@ import {
   scanParallel,
   signReadinessReport,
   validateCryptoAgilityManifest,
+  validateCryptoAgilityManifestV2,
+  parseBoundedJson,
+  parseDetectorPack,
 } from "@quantakrypto/core";
 import type {
   Baseline,
@@ -51,6 +55,7 @@ import type {
   SecurityTier,
 } from "@quantakrypto/core";
 import type { MandateEvaluation } from "@quantakrypto/core";
+import { readBoundedFile } from "./local-json.js";
 import { commandSigner } from "./sign.js";
 import { repoHeadRequest } from "./provenance-net.js";
 
@@ -147,6 +152,8 @@ export type ChangedFilesFn = (root: string, since?: string) => Promise<string[]>
 
 /** Behavioral hooks for {@link runQscan}, mainly for testing. */
 export interface RunQscanHooks {
+  /** Application-supplied code only. Detector callbacks run in this process. */
+  detectorPlugins?: ParallelScanOptions["detectorPlugins"];
   /** Emit raw ANSI color in the human report. Default: false. */
   color?: boolean;
   /** Override the scanner. Default: `scan` / `scanParallel` from `@quantakrypto/core`. */
@@ -164,7 +171,10 @@ export interface RunQscanHooks {
  * Translate resolved {@link QscanOptions} into core {@link ParallelScanOptions}.
  * `files` (the incremental file list) is layered on by {@link runQscan}.
  */
-function toScanOptions(options: QscanOptions): ParallelScanOptions {
+async function toScanOptions(
+  options: QscanOptions,
+  hooks: RunQscanHooks,
+): Promise<ParallelScanOptions> {
   const scanOptions: ParallelScanOptions = {
     root: options.path,
     source: options.source,
@@ -173,6 +183,16 @@ function toScanOptions(options: QscanOptions): ParallelScanOptions {
     noDefaultIgnores: options.noDefaultIgnores,
     scanMinified: options.scanMinified,
   };
+  if (hooks.detectorPlugins?.length) scanOptions.detectorPlugins = hooks.detectorPlugins;
+  if (options.detectorPackFiles?.length) {
+    if (options.detectorPackFiles.length > 16)
+      throw new Error("At most 16 detector packs may be loaded");
+    scanOptions.detectorPacks = [];
+    for (const file of options.detectorPackFiles) {
+      const raw = await readBoundedFile(file, 256 * 1024);
+      scanOptions.detectorPacks.push(parseDetectorPack(parseBoundedJson(raw)));
+    }
+  }
   if (options.ignore.length > 0) scanOptions.exclude = options.ignore;
   if (options.include.length > 0) scanOptions.include = options.include;
   if (options.maxFileSize !== undefined) scanOptions.maxFileSize = options.maxFileSize;
@@ -220,7 +240,7 @@ export async function runQscan(
   const scanFn: ScanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
   const resolveChanged: ChangedFilesFn = hooks.changedFilesFn ?? changedFiles;
 
-  const scanOptions = toScanOptions(options);
+  const scanOptions = await toScanOptions(options, hooks);
 
   // Incremental mode: restrict the scan to git-changed files.
   if (options.changed) {
@@ -253,6 +273,30 @@ export async function runQscan(
       result.inventory = buildInventory(result.findings, independent);
     }
     auditDiagnostics = [...advisories.diagnostics, ...provenance.diagnostics];
+    if (result.coverage) {
+      const coverage = result.coverage;
+      result.coverage = {
+        ...coverage,
+        auditDiagnostics: auditDiagnostics.length,
+        byConfidence: findingConfidenceCounts(result.findings),
+        status:
+          auditDiagnostics.length && coverage.status === "complete" ? "partial" : coverage.status,
+      };
+    }
+  }
+
+  const incomplete = options.requireCoverage && result.coverage?.status !== "complete";
+  if (incomplete && options.writeBaseline) {
+    throw new Error("Refusing to write a baseline without complete scan coverage.");
+  }
+
+  if (result.scope) {
+    result.scope = {
+      ...result.scope,
+      baseline: !!options.baseline,
+      audit: !!options.audit,
+      auditIncomplete: !!auditDiagnostics?.length,
+    };
   }
 
   // --write-baseline: snapshot every finding, persist, and exit cleanly.
@@ -292,9 +336,10 @@ export async function runQscan(
 
   // Exit code is computed from RAW severities, BEFORE triage runs, so the
   // (optional) LLM triage pass can never make a failing scan pass CI.
-  let exitCode = result.findings.some((f) => meetsThreshold(f.severity, options.severityThreshold))
-    ? EXIT.FINDINGS
-    : EXIT.OK;
+  let exitCode =
+    incomplete || result.findings.some((f) => meetsThreshold(f.severity, options.severityThreshold))
+      ? EXIT.FINDINGS
+      : EXIT.OK;
 
   // --mandate: policy-as-code compliance gate. Deadline-aware — reports every
   // mandate-prohibited finding with its named clause + deadline, but fails the build
@@ -502,7 +547,9 @@ export async function runHndlInit(
 ): Promise<HndlInitResult> {
   const options: QscanOptions = { ...defaultOptions(), ...opts };
   const scanFn: ScanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
-  const result = await scanFn(toScanOptions(options));
+  const result = await scanFn(await toScanOptions(options, hooks));
+  if (options.requireCoverage && result.coverage?.status !== "complete")
+    throw new Error("Requested operation requires complete scan coverage.");
 
   const content = scaffoldHndlYaml(result.findings);
   const target = resolveHndlTarget(options.path);
@@ -553,12 +600,14 @@ export interface CryptoAgilityEmitResult {
  * assert hybrid-KEX use.
  */
 export async function runCryptoAgilityEmit(
-  opts: Partial<QscanOptions> & { path: string },
+  opts: Partial<QscanOptions> & { path: string; repository?: string; commit?: string },
   hooks: RunQscanHooks = {},
 ): Promise<CryptoAgilityEmitResult> {
   const options: QscanOptions = { ...defaultOptions(), ...opts };
   const scanFn: ScanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
-  const result = await scanFn(toScanOptions(options));
+  const result = await scanFn(await toScanOptions(options, hooks));
+  if (options.requireCoverage && result.coverage?.status !== "complete")
+    throw new Error("Requested operation requires complete scan coverage.");
 
   let policy: CryptoPolicy | undefined;
   if (options.policy) {
@@ -570,8 +619,8 @@ export async function runCryptoAgilityEmit(
     ...(options.attestation ? { attestationUrl: options.attestation } : {}),
     ...(options.hybridKexInUse !== undefined ? { hybridKexInUse: options.hybridKexInUse } : {}),
     ...(policy ? { policy } : {}),
-    ...(process.env.GITHUB_REPOSITORY ? { repository: process.env.GITHUB_REPOSITORY } : {}),
-    ...(process.env.GITHUB_SHA ? { commit: process.env.GITHUB_SHA } : {}),
+    repository: opts.repository ?? (process.env.GITHUB_REPOSITORY || undefined),
+    commit: opts.commit ?? (process.env.GITHUB_SHA || undefined),
   });
   return { result, manifest: JSON.stringify(manifest, null, 2) };
 }
@@ -579,21 +628,22 @@ export async function runCryptoAgilityEmit(
 /**
  * Validate a LOCAL crypto-agility manifest file against the schema
  * (`qscan crypto-agility validate <file>`). Reads and parses the file, then defers
- * to core's {@link validateCryptoAgilityManifest}. Strictly offline: it never
+ * to the matching v1 or v2 core validator. Strictly offline: it never
  * fetches a URL (the attestation link and any remote manifest are a website-side
- * concern). Read / parse failures propagate to the CLI as an I/O error (exit 2); a
- * successfully-parsed but non-conforming manifest returns `{ valid: false }` and the
- * CLI exits non-zero.
+ * concern). Read failures propagate to the CLI as an I/O error (exit 2). Bad
+ * JSON or a non-conforming manifest returns `{ valid: false }` (exit 1).
  */
 export async function runCryptoAgilityValidate(file: string): Promise<ManifestValidation> {
-  const text = await readFile(file, "utf8");
+  const bytes = await readBoundedFile(file);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseBoundedJson(bytes);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { valid: false, errors: [`not valid JSON: ${message}`] };
   }
+  if (typeof parsed === "object" && parsed && "version" in parsed && parsed.version === 2)
+    return validateCryptoAgilityManifestV2(parsed);
   return validateCryptoAgilityManifest(parsed);
 }
 
@@ -681,3 +731,5 @@ export function renderReport(
 
 /** Re-export the core result types consumers commonly need. */
 export type { Finding, ScanResult, ScanOptions } from "@quantakrypto/core";
+
+export { readScanSnapshot } from "./diff.js";

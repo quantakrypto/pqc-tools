@@ -12,6 +12,7 @@
  *   - crypto/elliptic — GenerateKey / ScalarMult (classic pre-1.20 ECDH)
  *   - crypto/ed25519 — GenerateKey, Sign, Verify
  *   - crypto/dsa   — GenerateKey, GenerateParameters (deprecated)
+ *   - crypto/x509  — RSA and ECDSA key handlers, generic key and certificate APIs
  *   - crypto/tls   — InsecureSkipVerify, legacy MinVersion (transport config hygiene)
  *
  * HNDL policy mirrors the other detectors: KEM / key agreement (RSA encryption,
@@ -22,6 +23,8 @@
  * package, so the two are classified precisely rather than conservatively merged.
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
+import { codePosition } from "../comments.js";
+import { sourceBindings } from "./source-bindings.js";
 import { GO_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cwe.js";
 
@@ -29,29 +32,8 @@ import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cw
 /* Precompiled regexes (module scope)                                         */
 /* -------------------------------------------------------------------------- */
 
-const RE_GO_RSA_KEYGEN = /\brsa\.GenerateKey\s*\(|\brsa\.GenerateMultiPrimeKey\s*\(/g;
-const RE_GO_RSA_ENCRYPT = /\brsa\.EncryptOAEP\s*\(|\brsa\.EncryptPKCS1v15\s*\(/g;
-const RE_GO_RSA_SIGN = /\brsa\.SignPKCS1v15\s*\(|\brsa\.SignPSS\s*\(/g;
-const RE_GO_ECDSA = /\becdsa\.GenerateKey\s*\(|\becdsa\.SignASN1\s*\(|\becdsa\.Sign\s*\(/g;
-const RE_GO_ECDH = /\becdh\.(?:P256|P384|P521)\s*\(/g;
-// X25519 gets its own family (algorithm "X25519", lower severity) to match how
-// every other pack classifies it — Go was the lone site reporting it as ECDH/high
-// (audit F9). Still key-exchange + hndl:true.
-const RE_GO_X25519 = /\becdh\.X25519\s*\(/g;
-const RE_GO_ED25519 = /\bed25519\.GenerateKey\s*\(|\bed25519\.Sign\s*\(/g;
-const RE_GO_DSA = /\bdsa\.GenerateKey\s*\(|\bdsa\.GenerateParameters\s*\(/g;
-// Verify / decrypt call sites — the inverse operations the Sign/Encrypt/
-// GenerateKey rules above miss today (audit F4/F6). Deliberately disjoint from
-// those rules to avoid double-counting: DecryptOAEP≠EncryptOAEP, Verify*≠Sign*.
-const RE_GO_RSA_DECRYPT = /\brsa\.DecryptOAEP\s*\(/g;
-const RE_GO_RSA_VERIFY = /\brsa\.VerifyPKCS1v15\s*\(|\brsa\.VerifyPSS\s*\(/g;
-const RE_GO_ECDSA_VERIFY = /\becdsa\.Verify(?:ASN1)?\s*\(/g;
-const RE_GO_ED25519_VERIFY = /\bed25519\.Verify\s*\(/g;
-// Classic pre-1.20 elliptic-curve key agreement (crypto/elliptic), superseded by
-// crypto/ecdh but still widespread. GenerateKey + ScalarMult are the low-level
-// ECDH building blocks the crypto/ecdh rule does not see. `.ScalarMult(` is an
-// unqualified method call, so this rule carries medium confidence.
-const RE_GO_ECDH_CLASSIC = /\belliptic\.GenerateKey\s*\(|\.ScalarMult\s*\(/g;
+// Classic pre-1.20 elliptic-curve key agreement also appears as a method call.
+const RE_GO_SCALAR = /\.ScalarMult\s*\(/g;
 // Go TLS misconfiguration (crypto/tls). Mirrors the JS tlsDetector: disabled
 // certificate verification and a legacy TLS/SSL version floor.
 const RE_GO_TLS_SKIP_VERIFY = /InsecureSkipVerify:\s*true/g;
@@ -174,7 +156,7 @@ const RULE_GO_DSA: RuleMeta = {
 const RULE_GO_RSA_DECRYPT: RuleMeta = {
   id: "go-rsa-decrypt",
   title: "Go RSA public-key decryption",
-  description: "crypto/rsa DecryptOAEP",
+  description: "crypto/rsa DecryptOAEP / DecryptPKCS1v15",
   category: "kem",
   severity: "high",
   confidence: "high",
@@ -275,13 +257,10 @@ const RULE_GO_JWT_SIGNINGMETHOD: RuleMeta = {
   remediation: "ML-DSA-65 (FIPS 204); track IETF PQC JOSE/COSE algorithms",
 };
 
-// The x509 PEM/DER key + certificate layer: parsing/marshalling classical RSA,
-// EC and PKIX key material and X.509 certificates. This is the "handles classical
-// keys" surface the Sign/Verify/GenerateKey rules miss — a key-loading utility
-// (`x509.ParsePKCS8PrivateKey`) touches quantum-vulnerable material without ever
-// naming rsa/ecdsa. Family is ambiguous at the parse site, so `unknown`.
+// Include function references as well as calls. Only PKCS#1 and EC handlers
+// specify a key type. PKCS#8, PKIX and certificates need the actual input.
 const RE_GO_X509_PARSE =
-  /\bx509\.(?:ParsePKCS1PrivateKey|ParsePKCS8PrivateKey|ParsePKIXPublicKey|ParseECPrivateKey|ParsePKCS1PublicKey|MarshalPKCS1PrivateKey|MarshalPKCS8PrivateKey|MarshalPKIXPublicKey|MarshalECPrivateKey|ParseCertificates?|ParseCertificateRequest|CreateCertificate|CreateCertificateRequest)\b/g;
+  /(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?((?:Parse|Marshal)(?:PKCS1(?:Private|Public)Key|ECPrivateKey|PKCS8PrivateKey|PKIXPublicKey)|ParseCertificates|(?:Parse|Create)Certificate(?:Request)?)\b/g;
 const RULE_GO_X509_PARSE: RuleMeta = {
   id: "go-x509-parse",
   title: "Go x509 classical key/certificate handling",
@@ -298,6 +277,124 @@ const RULE_GO_X509_PARSE: RuleMeta = {
     "Inventory the key/cert types handled here; plan PQC (ML-DSA) certificate + key migration.",
 };
 
+const RULE_GO_X448: RuleMeta = {
+  ...RULE_GO_X25519,
+  id: "go-x448",
+  title: "Go X448 key agreement",
+  description: "CIRCL dh/x448 key generation or agreement",
+  algorithm: "X448",
+  message: "CIRCL X448 key agreement is exposed to harvest-now-decrypt-later.",
+};
+const RULE_GO_SECP: RuleMeta = {
+  ...RULE_GO_ECDH_CLASSIC,
+  id: "go-secp256k1",
+  title: "Go secp256k1 key generation",
+  description: "Decred secp256k1 private key generation",
+  message: "A secp256k1 private key can be used for ECDSA signatures or ECDH key agreement.",
+};
+
+// Resolve qualified and dot-imported calls through the same allowlist. Retain
+// the conventional standard library names in incomplete snippets, but let an
+// explicit import (even an unrelated one) take precedence.
+const GO_CALLS = new Map<string, Record<string, RuleMeta>>([
+  [
+    "crypto/rsa",
+    {
+      GenerateKey: RULE_GO_RSA_KEYGEN,
+      GenerateMultiPrimeKey: RULE_GO_RSA_KEYGEN,
+      EncryptOAEP: RULE_GO_RSA_ENCRYPT,
+      EncryptPKCS1v15: RULE_GO_RSA_ENCRYPT,
+      SignPKCS1v15: RULE_GO_RSA_SIGN,
+      SignPSS: RULE_GO_RSA_SIGN,
+      DecryptOAEP: RULE_GO_RSA_DECRYPT,
+      DecryptPKCS1v15: RULE_GO_RSA_DECRYPT,
+      VerifyPKCS1v15: RULE_GO_RSA_VERIFY,
+      VerifyPSS: RULE_GO_RSA_VERIFY,
+    },
+  ],
+  [
+    "crypto/ecdsa",
+    {
+      GenerateKey: RULE_GO_ECDSA,
+      Sign: RULE_GO_ECDSA,
+      SignASN1: RULE_GO_ECDSA,
+      Verify: RULE_GO_ECDSA_VERIFY,
+      VerifyASN1: RULE_GO_ECDSA_VERIFY,
+    },
+  ],
+  [
+    "crypto/ed25519",
+    { GenerateKey: RULE_GO_ED25519, Sign: RULE_GO_ED25519, Verify: RULE_GO_ED25519_VERIFY },
+  ],
+  ["crypto/dsa", { GenerateKey: RULE_GO_DSA, GenerateParameters: RULE_GO_DSA }],
+  [
+    "crypto/ecdh",
+    { P256: RULE_GO_ECDH, P384: RULE_GO_ECDH, P521: RULE_GO_ECDH, X25519: RULE_GO_X25519 },
+  ],
+  ["crypto/elliptic", { GenerateKey: RULE_GO_ECDH_CLASSIC }],
+  ["github.com/cloudflare/circl/dh/x448", { KeyGen: RULE_GO_X448, Shared: RULE_GO_X448 }],
+  [
+    "github.com/decred/dcrd/dcrec/secp256k1/v4",
+    { GeneratePrivateKey: RULE_GO_SECP, GeneratePrivateKeyFromRand: RULE_GO_SECP },
+  ],
+]);
+const GO_SSH = "golang.org/x/crypto/ssh";
+function goBindings(content: string, isCode: (index: number) => boolean) {
+  const imports = new Map<string, string>();
+  let sshDot = false;
+  let x509Dot = false;
+  let dots = 0;
+  const bare = new Map<string, RuleMeta | undefined>();
+  for (const block of content.matchAll(/\bimport\b\s*(?:\(([^)]{0,16384})\)|([^\r\n]+))/g)) {
+    if (!isCode(block.index)) continue;
+    const specs = block[1] ?? block[2];
+    const base = block.index + block[0].length - specs.length - (block[1] !== undefined ? 1 : 0);
+    for (const spec of specs.matchAll(
+      /(?:^|[;\n])[ \t]*((?:\.|[a-zA-Z_]\w*)?[ \t]*"([^"\r\n]+)")/g,
+    )) {
+      const path = spec[2];
+      const alias = spec[1].slice(0, spec[1].indexOf('"')).trim();
+      const start = base + spec.index + spec[0].length - spec[1].length;
+      // For default imports the quoted path itself is a string. Check the
+      // preceding separator so a path inside a block comment stays inactive.
+      if (!isCode(alias ? start : start - 1)) continue;
+      const name = path
+        .replace(/\/v\d+$/, "")
+        .split("/")
+        .pop()!;
+      if (alias && path === "crypto/" + name && !imports.has(name)) imports.set(name, "");
+      if (alias === "_") continue;
+      if (alias === ".") {
+        dots++;
+        if (path === GO_SSH) sshDot = true;
+        if (path === "crypto/x509") x509Dot = true;
+        for (const [method, rule] of Object.entries(GO_CALLS.get(path) ?? {})) {
+          bare.set(method, bare.has(method) ? undefined : rule);
+        }
+      } else {
+        imports.set(alias || name, path);
+      }
+    }
+  }
+  return { imports, bare, sshDot: sshDot && dots === 1, x509Dot: x509Dot && dots === 1 };
+}
+
+function dropShadowedAliases(aliases: Set<string>, source: ReturnType<typeof sourceBindings>) {
+  if (!source) return;
+  const { tokens, word } = source;
+  // A local binding can shadow the imported package. Prefer an unresolved
+  // file to assigning its calls to the wrong provider.
+  for (let i = 0; i < tokens.length; i++) {
+    if (!aliases.has(word(i))) continue;
+    if (
+      word(i + 1) === ":=" ||
+      word(i - 1) === "var" ||
+      ((word(i - 1) === "(" || word(i - 1) === ",") && /^[a-zA-Z_*]/.test(word(i + 1)))
+    )
+      aliases.delete(word(i));
+  }
+}
+
 /** Detects classical asymmetric crypto in Go source (crypto/* standard library). */
 export const goDetector: Detector = {
   id: "go-crypto",
@@ -311,6 +408,8 @@ export const goDetector: Detector = {
     RULE_GO_ECDSA,
     RULE_GO_ECDH,
     RULE_GO_X25519,
+    RULE_GO_X448,
+    RULE_GO_SECP,
     RULE_GO_ED25519,
     RULE_GO_DSA,
     RULE_GO_RSA_DECRYPT,
@@ -326,29 +425,59 @@ export const goDetector: Detector = {
   appliesTo: (f) => hasExtension(f, GO_EXTENSIONS),
   detect({ file, content }): Finding[] {
     const findings: Finding[] = [];
+    const isCode = codePosition(file, content);
     const add = (re: RegExp, rule: RuleMeta) =>
-      eachMatch(re, content, (m) =>
-        findings.push(
-          findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
-        ),
+      eachMatch(
+        re,
+        content,
+        (m) =>
+          isCode(m.index) &&
+          findings.push(
+            findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
+          ),
       );
 
-    add(RE_GO_RSA_KEYGEN, RULE_GO_RSA_KEYGEN);
-    add(RE_GO_RSA_ENCRYPT, RULE_GO_RSA_ENCRYPT);
-    add(RE_GO_RSA_SIGN, RULE_GO_RSA_SIGN);
-    add(RE_GO_ECDSA, RULE_GO_ECDSA);
-    add(RE_GO_ECDH, RULE_GO_ECDH);
-    add(RE_GO_X25519, RULE_GO_X25519);
-    add(RE_GO_ED25519, RULE_GO_ED25519);
-    add(RE_GO_DSA, RULE_GO_DSA);
-    add(RE_GO_RSA_DECRYPT, RULE_GO_RSA_DECRYPT);
-    add(RE_GO_RSA_VERIFY, RULE_GO_RSA_VERIFY);
-    add(RE_GO_ECDSA_VERIFY, RULE_GO_ECDSA_VERIFY);
-    add(RE_GO_ED25519_VERIFY, RULE_GO_ED25519_VERIFY);
-    add(RE_GO_ECDH_CLASSIC, RULE_GO_ECDH_CLASSIC);
+    const { imports, bare, x509Dot } = goBindings(content, isCode);
+    eachMatch(
+      /(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?([A-Z]\w*)\s*\(/g,
+      content,
+      (m) => {
+        const [, name, method] = m;
+        const rule = name
+          ? GO_CALLS.get(imports.get(name) ?? "crypto/" + name)?.[method]
+          : bare.get(method);
+        if (!rule || !isCode(m.index)) return;
+        findings.push(
+          findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
+        );
+      },
+    );
+    add(RE_GO_SCALAR, RULE_GO_ECDH_CLASSIC);
     add(RE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_SKIP_VERIFY);
     add(RE_GO_TLS_LEGACY_VERSION, RULE_GO_TLS_LEGACY_VERSION);
-    add(RE_GO_X509_PARSE, RULE_GO_X509_PARSE);
+    if (content.includes("x509")) {
+      const aliases = new Set(
+        [...imports].filter(([, path]) => path === "crypto/x509").map(([name]) => name),
+      );
+      if (!imports.has("x509")) aliases.add("x509");
+      dropShadowedAliases(aliases, sourceBindings(content, isCode));
+      eachMatch(RE_GO_X509_PARSE, content, (m) => {
+        const [, name, method] = m;
+        if (!(name ? aliases.has(name) : x509Dot) || !isCode(m.index)) return;
+        const algorithm = method.includes("PKCS1")
+          ? "RSA"
+          : method.endsWith("ECPrivateKey")
+            ? "ECDSA"
+            : "unknown";
+        findings.push(
+          findingFromRule(
+            RULE_GO_X509_PARSE,
+            { file, content, index: m.index, matchLength: m[0].length },
+            { algorithm },
+          ),
+        );
+      });
+    }
 
     // Identifier-form golang-jwt signing methods (jwt.SigningMethodRS256, …).
     // Refine the umbrella "unknown" algorithm per match: m[1] is the RS/PS/ES
@@ -368,3 +497,117 @@ export const goDetector: Detector = {
     return findings;
   },
 };
+
+const SSH_ALGORITHMS = new Map<string, NonNullable<Finding["algorithm"]>>([
+  ["KeyAlgoRSA", "RSA"],
+  ["KeyAlgoRSASHA256", "RSA"],
+  ["KeyAlgoRSASHA512", "RSA"],
+  ["KeyAlgoDSA", "DSA"],
+  ["KeyAlgoED25519", "EdDSA"],
+  ["KeyAlgoSKED25519", "EdDSA"],
+  ["KeyAlgoECDSA256", "ECDSA"],
+  ["KeyAlgoECDSA384", "ECDSA"],
+  ["KeyAlgoECDSA521", "ECDSA"],
+  ["KeyAlgoSKECDSA256", "ECDSA"],
+]);
+
+/** Resolve only SSH signer APIs and host-key preferences on the imported
+ * ClientConfig. Bare constants and arbitrary string lists are not evidence.
+ */
+export function goSshFindings(file: string, content: string, rule: RuleMeta): Finding[] {
+  const findings: Finding[] = [];
+  if (!content.includes(GO_SSH)) return findings;
+  const isCode = codePosition(file, content);
+  const { imports, sshDot } = goBindings(content, isCode);
+  const aliases = new Set([...imports].filter(([, path]) => path === GO_SSH).map(([name]) => name));
+  if (!sshDot && !aliases.size) return findings;
+  const source = sourceBindings(content, isCode);
+  if (!source) return findings;
+  const { tokens, word, value } = source;
+
+  dropShadowedAliases(aliases, source);
+  function packageMember(i: number) {
+    return word(i - 1) === "."
+      ? aliases.has(word(i - 2)) && word(i - 3) !== "."
+      : sshDot && word(i - 1) !== "func";
+  }
+
+  // Read a []string literal, or append(literal, constants...). Only typed
+  // constants qualify here. Quoted SSH identifiers have their own detector.
+  function preferences(start: number) {
+    let pos = start;
+    if (word(pos) !== "[" && word(pos) !== "append") pos = value(pos) ?? -1;
+    if (pos < 0) return;
+    const appending = word(pos) === "append" && word(pos + 1) === "(";
+    if (appending) pos += 2;
+    if (
+      word(pos) !== "[" ||
+      word(pos + 1) !== "]" ||
+      word(pos + 2) !== "string" ||
+      word(pos + 3) !== "{"
+    )
+      return;
+    const families = new Set<NonNullable<Finding["algorithm"]>>();
+    function constants(begin: number, end: number) {
+      if (end - begin > 256) return false;
+      for (let i = begin; i < end;) {
+        if (word(i + 1) === ".") i += 2;
+        const family = SSH_ALGORITHMS.get(word(i));
+        if (!family || !packageMember(i)) return false;
+        families.add(family);
+        if (++i < end && word(i++) !== ",") return false;
+      }
+      return true;
+    }
+    const close = tokens[pos + 3].pair;
+    if (!constants(pos + 4, close)) return;
+    if (appending && (word(close + 1) !== "," || !constants(close + 2, tokens[pos - 1].pair)))
+      return;
+    const after = appending ? tokens[pos - 1].pair + 1 : close + 1;
+    // A projection/slice or other computed expression may discard members.
+    if (word(after) === "[" || word(after) === ".") return;
+    return [...families];
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const { offset: index, text } = tokens[i];
+    const at = { file, content, index, matchLength: text.length };
+    if (
+      (text === "ParsePrivateKey" || text === "ParsePrivateKeyWithPassphrase") &&
+      packageMember(i) &&
+      word(i + 1) === "(" &&
+      tokens[i + 1].pair > i + 2
+    ) {
+      findings.push(
+        findingFromRule(rule, at, {
+          title: "Go SSH signer loading",
+          category: "signature",
+          algorithm: "unknown",
+          message:
+            "Go parses a private key into an SSH signer. The key algorithm depends on the supplied material.",
+          remediation:
+            "Inventory the SSH signing key type and review the migration plan for public-key authentication.",
+        }),
+      );
+    }
+    if (text !== "HostKeyAlgorithms" || word(i + 1) !== ":") continue;
+    const owner = tokens[i].scope - 1;
+    if (word(owner) !== "ClientConfig" || !packageMember(owner)) continue;
+    const families = preferences(i + 2);
+    if (!families?.length) continue;
+    findings.push(
+      findingFromRule(rule, at, {
+        title: "Go SSH host-key algorithm preferences",
+        category: "signature",
+        algorithm: families.length === 1 ? families[0] : "unknown",
+        message:
+          "SSH client configuration permits classical host-key signatures (" +
+          families.join(", ") +
+          "). The negotiated key is unknown.",
+        remediation:
+          "Review supported host-key signature algorithms on both ends of the SSH connection.",
+      }),
+    );
+  }
+  return findings;
+}

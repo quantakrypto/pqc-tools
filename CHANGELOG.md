@@ -6,6 +6,23 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- Multiline JSON detector sequences with identifier slots and alternatives. Applications can also register revisioned parser callbacks through the library without project-controlled code loading.
+- A repeatable opt-in OpenCBOM contract test using fixed public examples and a mismatched-version control.
+- CycloneDX inventory includes independent assets and keeps exact algorithm parameter sets through the scanner, evidence reports, merges and Action projection.
+- Native crypto-agility v2 emission, validation and offline source verification. Existing v1 output remains the default.
+- Compare saved qScan JSON through the library, CLI, MCP and GitHub Action. Incomplete or dissimilar scans report uncertain changes separately.
+- Inventory dependency cryptography from npm locks, CycloneDX or explicit release identifiers. Public lookups require explicit per-release approval.
+- Scan coverage, finding confidence, optional CI enforcement and additive local detector packs.
+- Save, review and apply exact remediation plans offline with a reviewed digest and fresh checks.
+- A standalone VS Code extension with live local diagnostics, workspace scanning and inventory navigation.
+
+### Changed
+
+- Identify supported public PEM key families and inventory recognized post-quantum keys by parameter set. Unreadable public keys keep a generic finding.
+- Improved detection of aliases, bounded Java and Ruby factories, C key options and Go SSH usage. Refined algorithm attribution for Rust imports, Go X.509 handlers and OpenSSL contexts. See the [feature guides](docs/roadmap-features/README.md) for audit details and limits.
+
 ## [0.13.0] - 2026-12-29
 
 ### Fixed

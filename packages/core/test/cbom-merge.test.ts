@@ -171,3 +171,50 @@ test("toCbom serialNumber is content-addressed (not derived from finding COUNT)"
   );
   assert.notEqual(one.serialNumber, two.serialNumber);
 });
+
+test("merged inventory components deduplicate repeated evidence and preserve full counts", () => {
+  const make = (file: string, count: number) => {
+    const r = result(file, []);
+    r.inventory = buildInventory(
+      [],
+      [
+        {
+          algorithm: "AES-256",
+          kind: "symmetric",
+          posture: "not-quantum-relevant",
+          count,
+          locations: [{ file, line: 1, snippet: "SOURCE_MARKER" }],
+        },
+      ],
+    );
+    return toCbom(r);
+  };
+  const a = make("a", 7);
+  const b = make("b", 8);
+  const merged = mergeCboms([a, b, a]);
+  assert.equal(merged.components.length, 1);
+  assert.equal(
+    merged.components[0].properties?.find((p) => p.name === "quantakrypto:occurrenceCount")?.value,
+    "15",
+  );
+  assert.equal((merged.components[0].evidence!.occurrences as unknown[]).length, 2);
+  assert.doesNotMatch(JSON.stringify(merged), /SOURCE_MARKER|snippet/);
+  assert.deepEqual(merged, mergeCboms([b, a]));
+  assert.notEqual(merged.serialNumber, mergeCboms([a, make("b", 9)]).serialNumber);
+});
+
+test("external evidence retains separate coordinates and drops free-form occurrence text", () => {
+  const bom = toCbom(result("app", [finding({ ruleId: "r", category: "kem", algorithm: "RSA" })]));
+  bom.components[0].evidence = {
+    occurrences: [
+      { location: "a.ts", line: 4, additionalContext: "SOURCE_MARKER" },
+      { location: "a.ts", line: 2, additionalContext: "CWE-327" },
+    ],
+  };
+  const merged = mergeCboms([bom]);
+  assert.deepEqual(merged.components[0].evidence?.occurrences, [
+    { location: "a.ts", line: 2, additionalContext: "CWE-327" },
+    { location: "a.ts", line: 4 },
+  ]);
+  assert.match(JSON.stringify(bom), /SOURCE_MARKER/);
+});

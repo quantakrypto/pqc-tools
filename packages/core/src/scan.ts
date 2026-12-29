@@ -9,6 +9,10 @@
  * detector set comes from {@link defaultRegistry} unless overridden via
  * `options.detectors`.
  */
+import { compileTrustedDetectors, pluginFingerprint } from "./trusted-detectors.js";
+import { compileDetectorPacks } from "./plugins.js";
+import { emptySkips, scanCoverage } from "./coverage.js";
+import type { ScanSkips } from "./types.js";
 import { readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 
@@ -38,6 +42,7 @@ const CODE_ONLY_RULES: ReadonlySet<string> = new Set([
   "rust-jwt-algorithm",
 ]);
 import { hashContent, loadCache, rulesetFingerprint, saveCache } from "./cache.js";
+import { scanScope } from "./scope.js";
 import type { CacheEntry } from "./cache.js";
 import { builtinDetectors, defaultRegistry, detectorScope } from "./registry.js";
 import { isManifestFile, scanManifest } from "./dependencies.js";
@@ -121,7 +126,7 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
 /** Internal serial path. A parallel fallback reuses the already filtered, sized file list. */
 export async function scanWithFiles(
   options: ScanOptions,
-  enumerated?: { files: readonly WalkedFile[]; unreadable: number },
+  enumerated?: { files: readonly WalkedFile[]; skipped: ScanSkips },
 ): Promise<ScanResult> {
   const startedAt = new Date();
 
@@ -131,7 +136,13 @@ export async function scanWithFiles(
     config: options.config !== false,
   };
   const scanMinified = options.scanMinified === true;
-  const dets = resolveDetectors(options);
+  const packs = compileDetectorPacks(options.detectorPacks ?? [], options.detectors);
+  const trusted = compileTrustedDetectors(options.detectorPlugins ?? [], [
+    ...(options.detectors ?? []),
+    ...packs,
+  ]);
+  const custom = [...packs, ...trusted];
+  const dets = [...resolveDetectors(options), ...custom];
 
   // Resolve whether the root is a file so we can rebuild absolute paths to read.
   const rootStat = await stat(options.root);
@@ -145,12 +156,16 @@ export async function scanWithFiles(
   let filesScanned = 0;
   let analyzedFiles = 0;
   let bytesScanned = 0;
-  let unreadable = enumerated?.unreadable ?? 0;
+  const skipped = enumerated ? { ...enumerated.skipped } : emptySkips();
   let skippedMinified = 0;
 
   // Optional content-hash scan cache: unchanged files reuse prior findings.
   const cacheFile = options.cacheFile;
-  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules, scopes) : "";
+  const ruleset = cacheFile
+    ? rulesetFingerprint(dets, options.disabledRules, scopes) +
+      (packs.length ? hashContent(JSON.stringify(options.detectorPacks)) : "") +
+      (options.detectorPlugins?.length ? pluginFingerprint(options.detectorPlugins) : "")
+    : "";
   const cache = cacheFile ? await loadCache(cacheFile, ruleset) : null;
   // A full scan starts with an empty next-cache so files that vanished are
   // evicted. An INCREMENTAL scan (explicit `files` list) only visits a subset,
@@ -168,8 +183,8 @@ export async function scanWithFiles(
 
   const files =
     enumerated?.files ??
-    walkFilesSized(options.root, options, () => {
-      unreadable += 1;
+    walkFilesSized(options.root, options, (reason) => {
+      skipped[reason]++;
     });
 
   for await (const { rel: reportedPath } of files) {
@@ -192,7 +207,7 @@ export async function scanWithFiles(
     try {
       content = await readFile(absPath, keystore ? "latin1" : "utf8");
     } catch {
-      unreadable += 1; // permissions / vanished / decode failure — tracked, not silent.
+      skipped.unreadable += 1; // permissions / vanished / decode failure — tracked, not silent.
       continue;
     }
 
@@ -212,7 +227,11 @@ export async function scanWithFiles(
     }
 
     filesScanned += 1;
-    if (isAnalyzableSource(reportedPath)) analyzedFiles += 1;
+    if (
+      isAnalyzableSource(reportedPath) ||
+      custom.some((d) => d.scope === "source" && d.appliesTo(reportedPath))
+    )
+      analyzedFiles += 1;
 
     // Cache: reuse prior findings when the content hash matches; otherwise scan
     // and record. `nextEntries` becomes the new cache (dropping vanished files).
@@ -247,10 +266,18 @@ export async function scanWithFiles(
 
   return {
     root: options.root,
+    scope: scanScope(options),
     findings,
     filesScanned,
     analyzedFiles,
-    diagnostics: { unreadable, skippedMinified },
+    diagnostics: { unreadable: skipped.unreadable, skippedMinified },
+    coverage: scanCoverage(
+      filesScanned,
+      analyzedFiles,
+      scopes,
+      { ...skipped, generated: skipped.generated + skippedMinified },
+      findings,
+    ),
     inventory,
     startedAt: startedAt.toISOString(),
     finishedAt: finishedAt.toISOString(),

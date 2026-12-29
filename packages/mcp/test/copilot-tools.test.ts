@@ -323,3 +323,27 @@ test("triage_findings surfaces a malformed finding as a tool error, not a crash 
   assert.equal(r.isError, true);
   assert.match(textOf(r), /ruleId/);
 });
+
+test("compare_scans supports scan_path JSON and reports changed occurrences without source", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "qk-diff-")));
+  const prev = process.env.QUANTAKRYPTO_MCP_ROOT;
+  process.env.QUANTAKRYPTO_MCP_ROOT = root;
+  t.after(() => {
+    if (prev === undefined) delete process.env.QUANTAKRYPTO_MCP_ROOT;
+    else process.env.QUANTAKRYPTO_MCP_ROOT = prev;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const snapshot = async (code: string) => {
+    writeFileSync(join(root, "a.ts"), code);
+    const result = await callTool("scan_path", { path: root, format: "json" });
+    assert.ok(!result.isError, textOf(result));
+    return JSON.parse(textOf(result));
+  };
+  const before = await snapshot("crypto.createECDH('prime256v1');\n");
+  const after = await snapshot("const x = 1;\n");
+  assert.match(before.findings[0].fingerprint, /^[a-f0-9]{64}$/);
+  const response = await callTool("compare_scans", { before, after });
+  assert.equal(JSON.parse(response.content[1].text).resolved.length, 1);
+  assert.doesNotMatch(textOf(response), /createECDH/);
+  assert.equal((await callTool("compare_scans", { before, after: [] })).isError, true);
+});

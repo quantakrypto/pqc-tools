@@ -39,9 +39,9 @@ export const CRYPTO_AGILITY_WELL_KNOWN_PATH = "/.well-known/crypto-agility.json"
 export interface CryptoAgilityFamily {
   /** The algorithm family (e.g. `RSA`, `ECDH`, `ECDSA`), or `unknown`. */
   family: string;
-  /** How many findings referenced this family. */
+  /** Number of observed occurrences across the family. */
   count: number;
-  /** Always true today: every detected family is classical (Shor-broken). */
+  /** Whether the inventory flags this family as quantum-vulnerable. */
   quantumVulnerable: boolean;
 }
 
@@ -149,16 +149,23 @@ export function buildCryptoAgilityManifest(
   const cbom = toCbom(result);
   const inv = result.inventory;
 
-  const algorithmFamilies: CryptoAgilityFamily[] = Object.entries(inv.byAlgorithm)
-    .filter(([, count]) => (count ?? 0) > 0)
-    .map(([family, count]) => ({
+  const families = new Map<string, CryptoAgilityFamily>();
+  for (const { algorithm: family, count, posture } of inv.assets ?? []) {
+    const previous = families.get(family);
+    families.set(family, {
       family,
-      count: count as number,
-      // Every family the detectors surface is classical, hence quantum-vulnerable
-      // by construction (mirrors cbom.ts `isQuantumVulnerable`).
-      quantumVulnerable: true,
-    }))
-    .sort((a, b) => b.count - a.count || a.family.localeCompare(b.family));
+      count: (previous?.count ?? 0) + count,
+      quantumVulnerable: previous?.quantumVulnerable || posture === "quantum-vulnerable",
+    });
+  }
+  // Finding-only inventories from older consumers and unknown families.
+  for (const [family, count] of Object.entries(inv.byAlgorithm)) {
+    if (count && !families.has(family))
+      families.set(family, { family, count, quantumVulnerable: true });
+  }
+  const algorithmFamilies = [...families.values()].sort(
+    (a, b) => b.count - a.count || a.family.localeCompare(b.family),
+  );
 
   const bySeverity = { ...inv.bySeverity };
 

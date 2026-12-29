@@ -66,7 +66,7 @@ const C_LIKE: readonly string[] = [
 const HASH_LIKE: readonly string[] = [".py", ".pyi", ".pyw", ".rb", ".ex", ".exs"];
 
 /** The comment style for a file path, or null when we don't strip comments for it. */
-function commentStyleForFile(file: string): CommentStyle | null {
+export function commentStyleForFile(file: string): CommentStyle | null {
   const lower = file.toLowerCase();
   if (C_LIKE.some((e) => lower.endsWith(e))) return "c";
   if (HASH_LIKE.some((e) => lower.endsWith(e))) return "hash";
@@ -77,16 +77,23 @@ function commentStyleForFile(file: string): CommentStyle | null {
  * Advance past a string / char literal starting at `content[i]` (a quote char);
  * returns the index just after it. Two correctness rules a naive escape-scan got
  * wrong (both verified as real bugs):
- *   - a `'` char literal must close within a short window (`'\u{10FFFF}'` is ~11
+ *   - a C-style char literal must close within a short window (`'\u{10FFFF}'` is ~11
  *     chars); otherwise it is a Rust lifetime (`'a`) or a stray apostrophe, NOT a
  *     literal — return `i + 1` so the scan continues instead of consuming the
  *     rest of the file.
  *   - Go raw strings (backtick, when `rawBacktick`) do NOT process escapes, so a
  *     trailing backslash (`` `C:\` ``) must not swallow the closing delimiter.
  */
-function skipQuoted(content: string, i: number, n: number, rawBacktick: boolean): number {
+function skipQuoted(
+  content: string,
+  i: number,
+  n: number,
+  rawBacktick: boolean,
+  style: CommentStyle,
+): number {
   const quote = content[i];
-  if (quote === "'") {
+  // Ruby and Python single-quoted strings have no character-literal length limit.
+  if (quote === "'" && style === "c") {
     const limit = Math.min(n, i + 1 + 12);
     let j = i + 1;
     while (j < limit) {
@@ -130,7 +137,7 @@ export function commentSpans(
     const c = content[i];
     // String / char literal: skip past it (lexically correct for lifetimes + raw strings).
     if (c === '"' || c === "'" || c === "`") {
-      i = skipQuoted(content, i, n, rawBacktick);
+      i = skipQuoted(content, i, n, rawBacktick, style);
       continue;
     }
     if (style === "c" && c === "/" && content[i + 1] === "/") {
@@ -168,7 +175,7 @@ export function commentSpans(
  * exempts `pem-*` rules. Comments and normal strings are skipped so a `"""`
  * delimiter inside them is not mis-detected.
  */
-function pythonDocstringSpans(content: string): Array<[number, number]> {
+export function pythonDocstringSpans(content: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   const n = content.length;
   let i = 0;
@@ -209,7 +216,7 @@ function pythonDocstringSpans(content: string): Array<[number, number]> {
 }
 
 /** True if `offset` falls inside one of the (sorted, non-overlapping) spans. */
-function offsetInSpans(spans: ReadonlyArray<[number, number]>, offset: number): boolean {
+export function offsetInSpans(spans: ReadonlyArray<[number, number]>, offset: number): boolean {
   let lo = 0;
   let hi = spans.length - 1;
   while (lo <= hi) {
@@ -318,7 +325,7 @@ export function stringSpans(
     }
     if (c === '"' || c === "'" || c === "`") {
       const start = i;
-      const end = skipQuoted(content, i, n, rawBacktick);
+      const end = skipQuoted(content, i, n, rawBacktick, style);
       // A lone `'` (Rust lifetime, end === start+1) is not a string; skip it.
       if (c !== "'" || end > start + 1) spans.push([start, end]);
       i = end;
@@ -361,4 +368,22 @@ export function stripStringLiteralFindings(
     const offset = start + ((f.location.column ?? 1) - 1);
     return !offsetInSpans(spans, offset);
   });
+}
+
+/**
+ * Check the start of a binding or a call in the original source. Filtering
+ * findings alone cannot undo an alias learned from a comment or an example
+ * string. Keep the span walks lazy for files with no candidate tokens.
+ */
+export function codePosition(file: string, content: string): (offset: number) => boolean {
+  const style = commentStyleForFile(file);
+  const raw = /\.go$/i.test(file);
+  let comments: [number, number][] | undefined;
+  let strings: [number, number][] | undefined;
+  return (offset) => {
+    if (!style) return true;
+    comments ??= commentSpans(content, style, raw);
+    strings ??= stringSpans(content, style, raw);
+    return !offsetInSpans(comments, offset) && !offsetInSpans(strings, offset);
+  };
 }

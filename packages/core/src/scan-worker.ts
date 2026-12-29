@@ -16,6 +16,7 @@ import type { Finding, InventoryAsset } from "./types.js";
 import type { ChunkResult } from "./parallel.js";
 import { inventoryFile, mergeAssets } from "./inventory-scan.js";
 import { isAnalyzableSource } from "./detect-utils.js";
+import { compileDetectorPacks, type DetectorPack } from "./plugins.js";
 import { defaultRegistry } from "./registry.js";
 import { detectFile } from "./scan.js";
 import { isKeystorePath, looksMinified } from "./walk.js";
@@ -27,6 +28,7 @@ interface WorkerToggles {
   deps: boolean;
   scanMinified: boolean;
   disabledRules?: string[];
+  detectorPacks?: DetectorPack[];
 }
 
 interface ChunkRequest {
@@ -38,7 +40,8 @@ if (parentPort) {
   const data = (workerData ?? {}) as { baseDir: string; toggles: WorkerToggles };
   const baseDir = data.baseDir;
   const toggles = data.toggles;
-  const dets = defaultRegistry.all();
+  const custom = compileDetectorPacks(toggles.detectorPacks ?? []);
+  const dets = [...defaultRegistry.all(), ...custom];
   const port = parentPort;
 
   port.on("message", (req: ChunkRequest) => {
@@ -65,7 +68,8 @@ if (parentPort) {
           skippedMinified += 1;
           continue;
         }
-        if (isAnalyzableSource(rel)) analyzedFiles += 1;
+        if (isAnalyzableSource(rel) || custom.some((d) => d.scope === "source" && d.appliesTo(rel)))
+          analyzedFiles += 1;
         assetsPerFile.push(inventoryFile(rel, content));
         scannedNames.push(rel);
         findings.push(

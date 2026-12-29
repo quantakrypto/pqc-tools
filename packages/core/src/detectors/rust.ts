@@ -13,6 +13,7 @@
  * mirrors the JS tlsDetector's cert-validation category.
  */
 import type { AlgorithmFamily, Detector, Finding, RuleMeta } from "../types.js";
+import { codePosition } from "../comments.js";
 import { RUST_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION } from "../cwe.js";
 
@@ -279,37 +280,49 @@ const RUST_ALIASABLE: Record<string, RuleMeta> = {
   "x25519_dalek::StaticSecret": RULE_RUST_X25519,
   "x448::Secret": RULE_RUST_X448,
   "ed25519_dalek::SigningKey": RULE_RUST_ED25519,
+  "p256::ecdsa::SigningKey": RULE_RUST_ECDSA,
+  "p384::ecdsa::SigningKey": RULE_RUST_ECDSA,
+  "k256::ecdsa::SigningKey": RULE_RUST_ECDSA,
   "ed25519_dalek::Keypair": RULE_RUST_ED25519,
   "ed25519_dalek::SecretKey": RULE_RUST_ED25519,
 };
 
-/** Escape a string for interpolation into a dynamically-built RegExp. */
-function escapeRustRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Collect `use <crate>::<OrigType> as <Alias>` bindings (braced or single) that
- * rename an aliasable crypto type, returning {alias, rule} pairs. An alias equal
- * to its own type name is skipped (the qualified/bare rules already catch it).
- */
-function collectRustTypeAliases(content: string): Array<{ alias: string; rule: RuleMeta }> {
-  const out: Array<{ alias: string; rule: RuleMeta }> = [];
-  const push = (crate: string, orig: string, alias: string): void => {
-    if (!alias || alias === orig) return;
-    const rule = RUST_ALIASABLE[`${crate}::${orig}`];
-    if (rule) out.push({ alias, rule });
-  };
-  // Braced: `use <crate>::{ Orig as Alias, ... }`.
-  const braced = /\buse\s+([\w:]+)::\{([^}]*)\}/g;
-  for (let m = braced.exec(content); m; m = braced.exec(content)) {
-    const specRe = /([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)/g;
-    for (let s = specRe.exec(m[2]); s; s = specRe.exec(m[2])) push(m[1], s[1], s[2]);
+// Both braced and individual imports can introduce local names. Ignore
+// comments inside a group, as well as commented-out whole imports.
+function rustBindings(content: string, isCode: (position: number) => boolean) {
+  const aliases = new Map<string, RuleMeta>();
+  const ring = new Set<string>();
+  const signingTypes = new Set<RuleMeta | undefined>();
+  let secp = false;
+  const imports = /\buse\s+([\w:]+)::(?:\{([^}]*)\}|(\w+(?:\s+as\s+\w+)?))\s*;/g;
+  for (const m of content.matchAll(imports)) {
+    if (!isCode(m.index)) continue;
+    const crate = m[1];
+    const specs = m[2] ?? m[3];
+    const start = m.index + (m[2] !== undefined ? m[0].indexOf("{") + 1 : m[0].lastIndexOf(specs));
+    for (const spec of specs.matchAll(/(?<![:\w])(\w+)(?:\s+as\s+(\w+))?(?=\s*(?:,|$))/g)) {
+      if (!isCode(start + spec.index)) continue;
+      const [, original, alias] = spec;
+      const local = alias ?? original;
+      if (local === "_") continue;
+      if (crate === "ring::agreement" && original === "EphemeralPrivateKey") ring.add(local);
+      if (crate === "secp256k1" && original === "Secp256k1") secp = true;
+      const rule = RUST_ALIASABLE[crate + "::" + original];
+      if (local === "SigningKey") {
+        signingTypes.add(original === "SigningKey" ? rule : undefined);
+      } else if (alias && alias !== original && rule) aliases.set(alias, rule);
+    }
   }
-  // Single: `use <crate>::Orig as Alias;`.
-  const single = /\buse\s+([\w:]+)::([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)/g;
-  for (let m = single.exec(content); m; m = single.exec(content)) push(m[1], m[2], m[3]);
-  return out;
+  // Bare constructors retain their existing rule identity and confidence.
+  // Never transfer a name across module boundaries or a local redefinition.
+  const signingKey =
+    signingTypes.size === 1 &&
+    ![
+      ...content.matchAll(/\b(?:mod\s+\w+\s*\{|(?:type|struct|enum|trait|union)\s+SigningKey\b)/g),
+    ].some((m) => isCode(m.index))
+      ? [...signingTypes][0]
+      : undefined;
+  return { aliases, ring, secp, signingKey };
 }
 
 /** Detects classical asymmetric crypto in Rust (rsa, ring, dalek, p256/k256). */
@@ -339,11 +352,16 @@ export const rustDetector: Detector = {
   appliesTo: (f) => hasExtension(f, RUST_EXTENSIONS),
   detect({ file, content }): Finding[] {
     const findings: Finding[] = [];
+    const isCode = codePosition(file, content);
     const add = (re: RegExp, rule: RuleMeta) =>
-      eachMatch(re, content, (m) =>
-        findings.push(
-          findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
-        ),
+      eachMatch(
+        re,
+        content,
+        (m) =>
+          isCode(m.index) &&
+          findings.push(
+            findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
+          ),
       );
     add(RE_RUST_RSA, RULE_RUST_RSA);
     add(RE_RUST_ECDSA, RULE_RUST_ECDSA);
@@ -357,7 +375,18 @@ export const rustDetector: Detector = {
     add(RE_RUST_OPENSSL_DH, RULE_RUST_OPENSSL_DH);
     add(RE_RUST_RING_X25519, RULE_RUST_RING_X25519);
     add(RE_RUST_BARE_X25519, RULE_RUST_BARE_X25519);
-    add(RE_RUST_BARE_SIGNINGKEY, RULE_RUST_BARE_SIGNINGKEY);
+    const { aliases, ring, secp, signingKey } = rustBindings(content, isCode);
+    add(
+      RE_RUST_BARE_SIGNINGKEY,
+      signingKey
+        ? {
+            ...RULE_RUST_BARE_SIGNINGKEY,
+            algorithm: signingKey.algorithm,
+            title: signingKey.title,
+            message: signingKey.message,
+          }
+        : RULE_RUST_BARE_SIGNINGKEY,
+    );
     // jsonwebtoken Algorithm enum variants — resolve the family per match: the
     // RS*/PS* variants are RSASSA (RSA), ES* is ECDSA, EdDSA is Ed25519.
     eachMatch(RE_RUST_JWT_ALG, content, (m) => {
@@ -375,18 +404,22 @@ export const rustDetector: Detector = {
     add(RE_RUST_TLS_ACCEPT_INVALID, RULE_RUST_TLS_ACCEPT_INVALID);
     add(RE_RUST_TLS_DANGEROUS, RULE_RUST_TLS_DANGEROUS);
 
-    // Type-alias resolution: `use x25519_dalek::{EphemeralSecret as MontgomerySecret}`
-    // then `MontgomerySecret::random_from_rng(` — the braced+renamed `use` defeats
-    // the `::`-qualified rules. Match the aliased type's construction calls; runs
-    // on the ORIGINAL content so locations stay exact, and fires only for an alias
-    // explicitly bound to a known crypto type (precision-safe).
-    for (const { alias, rule } of collectRustTypeAliases(content)) {
-      const a = escapeRustRe(alias);
-      add(
-        new RegExp(`\\b${a}::(?:new|random|random_from_rng|generate|from_bytes)\\s*\\(`, "g"),
-        rule,
+    if (aliases.size || ring.size) {
+      eachMatch(
+        /(?<![:\w])(\w+)::(new|random|random_from_rng|generate|from_bytes)\s*\(\s*(?:&\s*(ECDH_P256|ECDH_P384)\b)?/g,
+        content,
+        (m) => {
+          const rule =
+            ring.has(m[1]) && m[2] === "generate" && m[3] ? RULE_RUST_ECDH : aliases.get(m[1]);
+          if (rule && isCode(m.index))
+            findings.push(
+              findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
+            );
+        },
       );
     }
+    // A context alone need not sign anything. Require a signature operation.
+    if (secp) add(/\.\s*(?:sign|verify)_ecdsa\s*\(/g, RULE_RUST_ECDSA);
     return findings;
   },
 };

@@ -1,3 +1,4 @@
+import { PUBLIC_HEADER, publicKeyInfo } from "./public-key.js";
 import type { InventoryAsset, SourceLocation } from "./types.js";
 
 /**
@@ -15,14 +16,14 @@ import type { InventoryAsset, SourceLocation } from "./types.js";
  * finding" that every severity gate, badge rule and exit code then has to learn
  * to ignore.
  *
- * Lexical, like the rest of the engine. It over-reports a mention in a comment
- * and under-reports an algorithm reached through an alias, which is the right
- * trade for an inventory: an entry you can dismiss costs a glance, a missing one
- * is a claim you cannot make.
+ * Primarily lexical, with a native parser for public keys. This pass can
+ * count a mention in a comment or miss an algorithm reached through an alias.
  */
 
 type Pattern = {
+  /** First capture is a parameter suffix unless the pattern supplies a formatter. */
   re: RegExp;
+  parameter?: (match: RegExpExecArray) => string;
   algorithm: string;
   kind: InventoryAsset["kind"];
   posture: InventoryAsset["posture"];
@@ -41,6 +42,44 @@ const MAX_LOCATIONS = 5;
  * the exact confusion `pqc-parameter` exists to flag.
  */
 const PQC: Pattern[] = [
+  // Hybrids: the deployed shape of PQC key agreement today, and the thing a
+  // reader most wants confirmed. Named separately from bare ML-KEM because the
+  // classical half is the point.
+  {
+    re: /\bX25519[-_]?ML[-_]?KEM[-_]?768\b/gi,
+    parameter: () => "X25519MLKEM768",
+    algorithm: "X25519MLKEM768 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
+  {
+    re: /\bX25519[-_]?KEM[-_]?768\b/gi,
+    parameter: () => "X25519KEM768",
+    algorithm: "X25519KEM768 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
+  {
+    re: /\bX25519[-_]?Kyber[-_]?768\b/gi,
+    parameter: () => "X25519Kyber768",
+    algorithm: "X25519Kyber768 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
+  {
+    re: /\bSecP256r1[-_]?ML[-_]?KEM[-_]?768\b/gi,
+    parameter: () => "SecP256r1MLKEM768",
+    algorithm: "SecP256r1MLKEM768 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
+  {
+    re: /\bSecP384r1[-_]?ML[-_]?KEM[-_]?1024\b/gi,
+    parameter: () => "SecP384r1MLKEM1024",
+    algorithm: "SecP384r1MLKEM1024 (hybrid)",
+    kind: "key-agreement",
+    posture: "quantum-safe",
+  },
   {
     re: /\bML[-_]?KEM[-_]?(512|768|1024)\b/gi,
     algorithm: "ML-KEM",
@@ -54,54 +93,22 @@ const PQC: Pattern[] = [
     posture: "quantum-safe",
   },
   {
-    re: /\bSLH[-_]?DSA[-_]?(?:SHA2|SHAKE)[-_]?\d+[fs]?\b/gi,
+    re: /\bSLH[-_]?DSA[-_]?(SHA2|SHAKE)[-_]?(128|192|256)([fs])\b/gi,
+    parameter: (m) => `${m[1].toUpperCase()}-${m[2]}${m[3].toLowerCase()}`,
     algorithm: "SLH-DSA",
     kind: "signature",
-    posture: "quantum-safe",
-  },
-  // Hybrids: the deployed shape of PQC key agreement today, and the thing a
-  // reader most wants confirmed. Named separately from bare ML-KEM because the
-  // classical half is the point.
-  {
-    re: /\bX25519MLKEM768\b/gi,
-    algorithm: "X25519MLKEM768 (hybrid)",
-    kind: "key-agreement",
-    posture: "quantum-safe",
-  },
-  {
-    re: /\bX25519KEM768\b/gi,
-    algorithm: "X25519KEM768 (hybrid)",
-    kind: "key-agreement",
-    posture: "quantum-safe",
-  },
-  {
-    re: /\bX25519_?Kyber768\b/gi,
-    algorithm: "X25519Kyber768 (hybrid)",
-    kind: "key-agreement",
-    posture: "quantum-safe",
-  },
-  {
-    re: /\bSecP256r1MLKEM768\b/gi,
-    algorithm: "SecP256r1MLKEM768 (hybrid)",
-    kind: "key-agreement",
-    posture: "quantum-safe",
-  },
-  {
-    re: /\bSecP384r1MLKEM1024\b/gi,
-    algorithm: "SecP384r1MLKEM1024 (hybrid)",
-    kind: "key-agreement",
     posture: "quantum-safe",
   },
   // Pre-standard CRYSTALS. Quantum-safe in the sense that matters here (not
   // broken by Shor) but NOT FIPS, so it is named for what it is.
   {
-    re: /\bKyber(?:512|768|1024)\b|\bpqc_kyber\b|\bcrystals[-_]kyber\b/gi,
+    re: /\bKyber[-_]?(512|768|1024)\b|\bpqc_kyber\b|\bcrystals[-_]kyber\b/gi,
     algorithm: "Kyber (pre-standard)",
     kind: "kem",
     posture: "quantum-safe",
   },
   {
-    re: /\bDilithium[2-5]\b|\bcrystals[-_]dilithium\b/gi,
+    re: /\bDilithium[-_]?([2-5])\b|\bcrystals[-_]dilithium\b/gi,
     algorithm: "Dilithium (pre-standard)",
     kind: "signature",
     posture: "quantum-safe",
@@ -135,19 +142,19 @@ const PQC: Pattern[] = [
  */
 const SYMMETRIC: Pattern[] = [
   {
-    re: /\bAES[-_]?256\b|\bAES256\b/gi,
+    re: /\bAES[-_]?(256)\b/gi,
     algorithm: "AES-256",
     kind: "symmetric",
     posture: "not-quantum-relevant",
   },
   {
-    re: /\bAES[-_]?192\b/gi,
+    re: /\bAES[-_]?(192)\b/gi,
     algorithm: "AES-192",
     kind: "symmetric",
     posture: "not-quantum-relevant",
   },
   {
-    re: /\bAES[-_]?128\b|\bAES128\b/gi,
+    re: /\bAES[-_]?(128)\b/gi,
     algorithm: "AES-128",
     kind: "symmetric",
     posture: "not-quantum-relevant",
@@ -172,12 +179,17 @@ const SYMMETRIC: Pattern[] = [
     posture: "not-quantum-relevant",
   },
   {
-    re: /\bSHA[-_]?(384|512)\b/gi,
+    re: /\bSHA(?:[-_]?2[-_]|[-_]?)(384|512)\b/gi,
     algorithm: "SHA-2 (384/512)",
     kind: "hash",
     posture: "not-quantum-relevant",
   },
-  { re: /\bSHA[-_]?256\b/gi, algorithm: "SHA-256", kind: "hash", posture: "not-quantum-relevant" },
+  {
+    re: /\bSHA(?:[-_]?2[-_]|[-_]?)(256)\b/gi,
+    algorithm: "SHA-256",
+    kind: "hash",
+    posture: "not-quantum-relevant",
+  },
   {
     re: /\bSHA[-_]?1\b|\bsha1\b/gi,
     algorithm: "SHA-1",
@@ -224,8 +236,25 @@ function lineOf(content: string, index: number): number {
  * counted as `SHA-3`. Each match position is claimed once.
  */
 export function inventoryFile(file: string, content: string): InventoryAsset[] {
+  const assets = lexicalInventory(file, content);
+  if (!content.includes("-----BEGIN PUBLIC KEY-----")) return assets;
+  const embedded: InventoryAsset[][] = [];
+  for (const match of content.matchAll(new RegExp(PUBLIC_HEADER))) {
+    const name = publicKeyInfo(content, match[0], match.index + match[0].length)?.pqc;
+    if (!name) continue;
+    // Use the exact same parameter naming and family classification as source.
+    const entries = lexicalInventory(file, name);
+    for (const entry of entries) entry.locations = [{ file, line: lineOf(content, match.index) }];
+    embedded.push(entries);
+  }
+  return embedded.length ? mergeAssets([assets, ...embedded]) : assets;
+}
+
+function lexicalInventory(file: string, content: string): InventoryAsset[] {
   const byAlgorithm = new Map<string, InventoryAsset>();
-  const claimed: [number, number][] = [];
+  // Hyphenated hybrids can also contain a bare algorithm token. Track
+  // occupied spans in linear space rather than rescanning all prior matches.
+  let claimed: Uint8Array | undefined;
 
   for (const p of PATTERNS) {
     p.re.lastIndex = 0;
@@ -235,13 +264,17 @@ export function inventoryFile(file: string, content: string): InventoryAsset[] {
       const end = start + m[0].length;
       // A position already attributed to a more specific pattern is not counted
       // twice: "SHA-384" is SHA-2, not also a bare SHA match.
-      if (claimed.some(([s, e]) => start < e && end > s)) continue;
+      if (claimed?.subarray(start, end).includes(1)) continue;
       // A name in key position is a field label, not a use of the algorithm.
       if (isKeyPosition(content, end)) continue;
-      claimed.push([start, end]);
+      claimed ??= new Uint8Array(content.length);
+      claimed.fill(1, start, end);
 
-      const entry = byAlgorithm.get(p.algorithm) ?? {
+      const parameterSet = p.parameter ? p.parameter(m) : m[1];
+      const key = assetKey(p.algorithm, parameterSet);
+      const entry = byAlgorithm.get(key) ?? {
         algorithm: p.algorithm,
+        ...(parameterSet ? { parameterSet } : {}),
         kind: p.kind,
         posture: p.posture,
         count: 0,
@@ -251,11 +284,16 @@ export function inventoryFile(file: string, content: string): InventoryAsset[] {
       if (entry.locations.length < MAX_LOCATIONS) {
         entry.locations.push({ file, line: lineOf(content, start) });
       }
-      byAlgorithm.set(p.algorithm, entry);
+      byAlgorithm.set(key, entry);
     }
   }
 
   return [...byAlgorithm.values()];
+}
+
+/** Keep parameter sets distinct at every merge boundary, including worker chunks. */
+function assetKey(algorithm: string, parameterSet?: string): string {
+  return JSON.stringify([algorithm, parameterSet]);
 }
 
 /** Merge per-file assets into one list, summing counts and keeping example sites. */
@@ -263,9 +301,10 @@ export function mergeAssets(all: readonly InventoryAsset[][]): InventoryAsset[] 
   const merged = new Map<string, InventoryAsset>();
   for (const list of all) {
     for (const a of list) {
-      const at = merged.get(a.algorithm);
+      const key = assetKey(a.algorithm, a.parameterSet);
+      const at = merged.get(key);
       if (!at) {
-        merged.set(a.algorithm, { ...a, locations: [...a.locations] });
+        merged.set(key, { ...a, locations: [...a.locations] });
         continue;
       }
       at.count += a.count;
@@ -281,6 +320,7 @@ export function mergeAssets(all: readonly InventoryAsset[][]): InventoryAsset[] 
     (a, b) =>
       rank[a.posture] - rank[b.posture] ||
       b.count - a.count ||
-      a.algorithm.localeCompare(b.algorithm),
+      a.algorithm.localeCompare(b.algorithm) ||
+      (a.parameterSet ?? "").localeCompare(b.parameterSet ?? ""),
   );
 }

@@ -7,6 +7,7 @@
  * catalog entry); `detect()` builds findings straight from it via
  * `findingFromRule`. All PEM findings are high-confidence exact-marker matches.
  */
+import { PUBLIC_HEADER, publicKeyInfo } from "../public-key.js";
 import type { Detector, Finding, RuleMeta } from "../types.js";
 import { eachMatch, findingFromRule } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_HARDCODED_KEY } from "../cwe.js";
@@ -159,10 +160,10 @@ const PEM_RULES: PemRule[] = [
     },
   },
   {
-    re: /-----BEGIN (?:RSA )?PUBLIC KEY-----/g,
+    re: PUBLIC_HEADER,
     meta: {
       id: "pem-public-key",
-      title: "Classical public key (PEM)",
+      title: "Embedded public key (PEM)",
       description: "SubjectPublicKeyInfo / PKCS#1 RSA public key block",
       category: "certificate",
       severity: "low",
@@ -171,8 +172,9 @@ const PEM_RULES: PemRule[] = [
       hndl: false,
       cwe: CWE_BROKEN_CRYPTO,
       message:
-        "Embedded classical public key (RSA/EC/DSA); its key pair is not quantum-safe — forgeable signatures or classical key exchange.",
-      remediation: "Re-issue with PQC keys (ML-DSA / ML-KEM) as the ecosystem adopts them.",
+        "Embedded public key. Confirm the algorithm and intended use before selecting a migration path.",
+      remediation:
+        "Check the key type and verify whether the consuming application supports a post-quantum replacement.",
     },
   },
   {
@@ -232,6 +234,8 @@ function hasBase64Body(content: string, from: number): boolean {
   const window = content.slice(from, from + 800);
   if (/^[ \t]*[A-Za-z0-9+/]{24,}={0,2}[ \t]*$/m.test(window)) return true;
   if (/\\n[A-Za-z0-9+/]{24,}/.test(window)) return true;
+  // C headers often split escaped PEM lines across adjacent string literals.
+  if (/^\\n"\s*"[A-Za-z0-9+/]{24,}/.test(window)) return true;
   const end = window.search(/-----END [A-Z0-9 ]+-----/);
   return end >= 0 && !window.slice(0, end).includes('"');
 }
@@ -257,13 +261,27 @@ export const pemDetector: Detector = {
         // i18n message does NOT get reported as an embedded key. A real PEM block has
         // a run of base64 within the next few hundred chars.
         if (!hasBase64Body(content, m.index + m[0].length)) return;
+        const key =
+          rule.meta.id === "pem-public-key"
+            ? publicKeyInfo(content, m[0], m.index + m[0].length)
+            : undefined;
+        if (key?.pqc) return; // Recorded by inventoryFile without a classical finding.
         findings.push(
-          findingFromRule(rule.meta, {
-            file,
-            content,
-            index: m.index,
-            matchLength: m[0].length,
-          }),
+          findingFromRule(
+            rule.meta,
+            {
+              file,
+              content,
+              index: m.index,
+              matchLength: m[0].length,
+            },
+            key?.algorithm
+              ? {
+                  algorithm: key.algorithm,
+                  message: `Embedded ${key.algorithm} public key. Confirm where the corresponding key pair is used.`,
+                }
+              : undefined,
+          ),
         );
       });
     }

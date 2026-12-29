@@ -1,0 +1,11 @@
+[
+  {
+    "id": "source-project",
+    "deviceClass": "server",
+    "endpointRole": "server",
+    "protocol": "unknown",
+    "keyEstablishment": [],
+    "authentication": [],
+    "fallback": "unknown"
+  }
+]

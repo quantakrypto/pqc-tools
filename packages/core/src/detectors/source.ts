@@ -27,6 +27,8 @@
  *     classified conservatively as key-exchange-capable (hndl:true).
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
+import { codePosition } from "../comments.js";
+import { goSshFindings } from "./go.js";
 import {
   JS_TS_EXTENSIONS,
   DOC_EXTENSIONS,
@@ -46,7 +48,7 @@ import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cw
 // `rsa-pss` is listed before `rsa` so the alternation consumes the full token
 // (ordered alternation would otherwise match `rsa` and reject the `-pss` tail).
 const RE_GENERATE_KEYPAIR =
-  /generateKeyPair(?:Sync)?\s*\(\s*['"`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"`]/g;
+  /(?<![\w$])generateKeyPair(?:Sync)?\s*\(\s*['"`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"`]/g;
 // Variable-typed key generation: `generateKeyPair(kind, …)` where the algorithm
 // argument is an IDENTIFIER (a variable), not a quoted literal, so the concrete
 // family is unknown at scan time but a classical key is still being generated.
@@ -143,49 +145,40 @@ const ALIASABLE: readonly string[] = [
   "createECDH",
   "createDiffieHellman",
   "createDiffieHellmanGroup",
+  "sign",
+  "verify",
 ];
 
-/**
- * Collect import-aliases for the canonical crypto calls we resolve, so
- * `import { generateKeyPairSync as gk } from 'node:crypto'` (or the CommonJS
- * `const { generateKeyPairSync: gk } = require('crypto')`) is followed when `gk`
- * is called later. Returns Map<canonical, alias[]>. An alias equal to its own
- * canonical name is skipped (already matched directly). Precision-safe: the
- * alias is only ever bound to a known crypto symbol, so a later `gk(` call is
- * unambiguously that symbol.
- */
-function collectCryptoAliases(content: string): Map<string, string[]> {
-  const out = new Map<string, string[]>();
-  const add = (canonical: string, alias: string): void => {
-    if (!alias || alias === canonical) return;
-    const list = out.get(canonical) ?? [];
-    if (!list.includes(alias)) list.push(alias);
-    out.set(canonical, list);
-  };
-  // ESM named imports: `import { A as B, C as D } from '...'`.
-  const esm = /import\s*(?:type\s+)?\{([^}]*)\}\s*from\s*['"][^'"]*['"]/g;
-  for (let m = esm.exec(content); m; m = esm.exec(content)) {
-    const spec = /([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)/g;
-    for (let s = spec.exec(m[1]); s; s = spec.exec(m[1])) {
-      if (ALIASABLE.includes(s[1])) add(s[1], s[2]);
-    }
-  }
-  // CommonJS destructure-rename: `const { A: B } = require('...')`.
-  const cjs = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*['"][^'"]*['"]\s*\)/g;
-  for (let m = cjs.exec(content); m; m = cjs.exec(content)) {
-    const spec = /([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)/g;
-    for (let s = spec.exec(m[1]); s; s = spec.exec(m[1])) {
-      if (ALIASABLE.includes(s[1])) add(s[1], s[2]);
+/** Bind only real Node crypto imports. Look up calls in one pass irrespective of alias count. */
+function collectCryptoAliases(content: string, isCode: (position: number) => boolean) {
+  const out = new Map<string, string>();
+  const imports = [
+    /\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?crypto['"]/g,
+    /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*['"](?:node:)?crypto['"]\s*\)/g,
+  ];
+  for (const re of imports) {
+    for (const m of content.matchAll(re)) {
+      if (!isCode(m.index)) continue;
+      const start = m.index + m[0].indexOf("{") + 1;
+      for (const spec of m[1].matchAll(
+        /(?<![\w$])([A-Za-z_$][\w$]*)(?:\s+as\s+|\s*:\s*)([A-Za-z_$][\w$]*)/g,
+      )) {
+        const [, original, name] = spec;
+        if (
+          !ALIASABLE.includes(original) ||
+          ALIASABLE.includes(name) ||
+          !isCode(start + spec.index)
+        )
+          continue;
+        if (/\btype\s+$/.test(m[1].slice(Math.max(0, spec.index - 64), spec.index))) continue;
+        out.set(name, original);
+      }
     }
   }
   return out;
 }
 
-/** Escape a string for safe interpolation into a dynamically-built RegExp. */
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-const RE_CREATE_SIGN_VERIFY = /create(?:Sign|Verify)\s*\(/g;
+const RE_CREATE_SIGN_VERIFY = /(?<![\w$])create(?:Sign|Verify)\s*\(/g;
 // Computed-member (bracket) access to a Node `crypto` method:
 // `crypto['createSign'](…)`, `c["createECDH"](…)`. Bracket access defeats the
 // dotted-call regexes above (which require `name(`), so match a quoted method
@@ -208,12 +201,12 @@ const RE_BRACKET_KEYGEN =
 // first argument is either a quoted digest-algorithm string (RSA/ECDSA) or
 // `null` — Node's EdDSA one-shot form is `crypto.sign(null, data, edKey)`.
 const RE_ONESHOT_SIGN_VERIFY =
-  /(?<![.\w])(?:crypto\.)?(sign|verify)\s*\(\s*(?:['"`][\w.-]+['"`]|null)\s*,/g;
-const RE_CREATE_DH = /createDiffieHellman(?:Group)?\s*\(/g;
-const RE_GET_DH = /getDiffieHellman\s*\(\s*['"`](modp\d+)['"`]\s*\)/g;
-const RE_CREATE_ECDH = /createECDH\s*\(/g;
-const RE_RSA_ENCRYPT = /(?:crypto\.)?(?:publicEncrypt|privateDecrypt)\s*\(/g;
-const RE_DH_KEYOBJECT = /(?:crypto\.)?diffieHellman\s*\(\s*\{/g;
+  /(?=[csv])(?<![.\w$])(?<!\.\s+)(?:crypto\s*\.\s*)?(sign|verify)\s*\(\s*(?:['"`][\w.-]+['"`]|null)\s*,/g;
+const RE_CREATE_DH = /(?<![\w$])createDiffieHellman(?:Group)?\s*\(/g;
+const RE_GET_DH = /(?<![\w$])getDiffieHellman\s*\(\s*['"`](modp\d+)['"`]\s*\)/g;
+const RE_CREATE_ECDH = /(?<![\w$])createECDH\s*\(/g;
+const RE_RSA_ENCRYPT = /(?<![\w$])(?:crypto\.)?(?:publicEncrypt|privateDecrypt)\s*\(/g;
+const RE_DH_KEYOBJECT = /(?<![\w$])(?:crypto\.)?diffieHellman\s*\(\s*\{/g;
 
 // WebCrypto. Includes the newer curve algorithms (Ed25519/Ed448 signatures,
 // X25519/X448 key agreement) shipping in modern SubtleCrypto implementations.
@@ -393,15 +386,22 @@ const nodeCryptoDetector: Detector = {
   detect({ file, content }): Finding[] {
     const findings: Finding[] = [];
 
+    const isCode = codePosition(file, content);
+    const eachCall = (re: RegExp, onCall: (match: RegExpExecArray) => void) => {
+      eachMatch(re, content, (m) => {
+        if (isCode(m.index)) onCall(m);
+      });
+    };
+
     // generateKeyPair(Sync)('rsa' | 'ec' | 'dsa' | 'dh' | 'x25519' | 'ed25519', ...)
-    eachMatch(RE_GENERATE_KEYPAIR, content, (m) => {
+    eachCall(RE_GENERATE_KEYPAIR, (m) => {
       pushKeygenFinding(findings, m[1], file, content, m.index, m[0].length);
     });
 
     // generateKeyPair(Sync)(<variable>, …): key type passed as a variable, so the
     // family is unknown; emit the generic keygen rule (unknown / key-exchange /
     // HNDL-conservative) rather than missing the classical key generation.
-    eachMatch(RE_GENERATE_KEYPAIR_VAR, content, (m) => {
+    eachCall(RE_GENERATE_KEYPAIR_VAR, (m) => {
       findings.push(
         findingFromRule(
           RULE_NODE_KEYGEN,
@@ -416,57 +416,37 @@ const nodeCryptoDetector: Detector = {
     });
 
     // Bracket (computed-member) key generation: crypto['generateKeyPairSync']('rsa').
-    eachMatch(RE_BRACKET_KEYGEN, content, (m) => {
+    eachCall(RE_BRACKET_KEYGEN, (m) => {
       pushKeygenFinding(findings, m[1], file, content, m.index, m[0].length);
     });
 
-    // Import-alias resolution: follow `import { generateKeyPairSync as gk }` (and
-    // the CommonJS destructure-rename) so an aliased call still detects. Only the
-    // keygen / ECDH / DH constructors are resolved — their classification is
-    // unambiguous. The alias regexes run on the ORIGINAL content, so locations
-    // stay exact; it fires only when the alias was explicitly bound to a known
-    // crypto symbol, so precision is unaffected.
-    const aliases = collectCryptoAliases(content);
-    for (const [canonical, names] of aliases) {
-      for (const alias of names) {
-        const a = escapeRe(alias);
-        if (canonical === "generateKeyPairSync" || canonical === "generateKeyPair") {
-          const re = new RegExp(
-            `\\b${a}\\s*\\(\\s*['"\`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"\`]`,
-            "g",
+    const aliases = collectCryptoAliases(content, isCode);
+    if (aliases.size) {
+      eachMatch(
+        /(?=[A-Za-z_$])(?<![.\w$])(?<!\.\s+)([A-Za-z_$][\w$]*)\s*\(\s*(?:['"`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"`])?/g,
+        content,
+        (m) => {
+          const canonical = aliases.get(m[1]);
+          if (!canonical || !isCode(m.index)) return;
+          if (canonical === "generateKeyPairSync" || canonical === "generateKeyPair") {
+            if (m[2]) pushKeygenFinding(findings, m[2], file, content, m.index, m[0].length);
+            return;
+          }
+          const rule =
+            canonical === "createECDH"
+              ? RULE_NODE_ECDH
+              : canonical === "sign" || canonical === "verify"
+                ? RULE_NODE_SIGN_ONESHOT
+                : RULE_NODE_DH;
+          findings.push(
+            findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
           );
-          eachMatch(re, content, (m) =>
-            pushKeygenFinding(findings, m[1], file, content, m.index, m[0].length),
-          );
-        } else if (canonical === "createECDH") {
-          eachMatch(new RegExp(`\\b${a}\\s*\\(`, "g"), content, (m) =>
-            findings.push(
-              findingFromRule(RULE_NODE_ECDH, {
-                file,
-                content,
-                index: m.index,
-                matchLength: m[0].length,
-              }),
-            ),
-          );
-        } else {
-          // createDiffieHellman / createDiffieHellmanGroup.
-          eachMatch(new RegExp(`\\b${a}\\s*\\(`, "g"), content, (m) =>
-            findings.push(
-              findingFromRule(RULE_NODE_DH, {
-                file,
-                content,
-                index: m.index,
-                matchLength: m[0].length,
-              }),
-            ),
-          );
-        }
-      }
+        },
+      );
     }
 
     // createSign / createVerify — RSA / ECDSA / DSA signatures.
-    eachMatch(RE_CREATE_SIGN_VERIFY, content, (m) => {
+    eachCall(RE_CREATE_SIGN_VERIFY, (m) => {
       findings.push(
         findingFromRule(RULE_NODE_SIGN, {
           file,
@@ -479,7 +459,7 @@ const nodeCryptoDetector: Detector = {
 
     // Bracket (computed-member) access to argument-free crypto methods:
     // crypto['createSign'](…), c["createECDH"](…). Route each to its rule.
-    eachMatch(RE_BRACKET_CRYPTO_METHOD, content, (m) => {
+    eachCall(RE_BRACKET_CRYPTO_METHOD, (m) => {
       const loc = { file, content, index: m.index, matchLength: m[0].length };
       const method = m[1];
       if (method === "createSign" || method === "createVerify") {
@@ -495,7 +475,7 @@ const nodeCryptoDetector: Detector = {
     });
 
     // One-shot crypto.sign(algorithm, data, key) / crypto.verify(...) (Node ≥ 12).
-    eachMatch(RE_ONESHOT_SIGN_VERIFY, content, (m) => {
+    eachCall(RE_ONESHOT_SIGN_VERIFY, (m) => {
       findings.push(
         findingFromRule(RULE_NODE_SIGN_ONESHOT, {
           file,
@@ -507,14 +487,14 @@ const nodeCryptoDetector: Detector = {
     });
 
     // createDiffieHellman / createDiffieHellmanGroup — finite-field DH key exchange.
-    eachMatch(RE_CREATE_DH, content, (m) => {
+    eachCall(RE_CREATE_DH, (m) => {
       findings.push(
         findingFromRule(RULE_NODE_DH, { file, content, index: m.index, matchLength: m[0].length }),
       );
     });
 
     // getDiffieHellman('modpN') — named built-in finite-field MODP groups.
-    eachMatch(RE_GET_DH, content, (m) => {
+    eachCall(RE_GET_DH, (m) => {
       findings.push(
         findingFromRule(
           RULE_NODE_DH_MODP,
@@ -528,7 +508,7 @@ const nodeCryptoDetector: Detector = {
     });
 
     // createECDH — elliptic-curve Diffie-Hellman key exchange.
-    eachMatch(RE_CREATE_ECDH, content, (m) => {
+    eachCall(RE_CREATE_ECDH, (m) => {
       findings.push(
         findingFromRule(RULE_NODE_ECDH, {
           file,
@@ -540,7 +520,7 @@ const nodeCryptoDetector: Detector = {
     });
 
     // publicEncrypt / privateDecrypt — RSA encryption (KEM-like confidentiality).
-    eachMatch(RE_RSA_ENCRYPT, content, (m) => {
+    eachCall(RE_RSA_ENCRYPT, (m) => {
       findings.push(
         findingFromRule(RULE_NODE_RSA_ENCRYPT, {
           file,
@@ -552,7 +532,7 @@ const nodeCryptoDetector: Detector = {
     });
 
     // diffieHellman({ privateKey, publicKey }) — KeyObject-based DH/ECDH.
-    eachMatch(RE_DH_KEYOBJECT, content, (m) => {
+    eachCall(RE_DH_KEYOBJECT, (m) => {
       findings.push(
         findingFromRule(RULE_NODE_DH_KEYOBJECT, {
           file,
@@ -1121,8 +1101,8 @@ function isRealSshKeyOrAlgoList(content: string, index: number, matchLen: number
 
 const RULE_SSH_PUBKEY: RuleMeta = {
   id: "ssh-public-key",
-  title: "Classical SSH public key",
-  description: "ssh-rsa / ssh-ed25519 / ssh-dss / ecdsa-sha2-* public keys",
+  title: "SSH public-key authentication",
+  description: "SSH public keys, host-key algorithm preferences and SSH signer loading",
   category: "certificate",
   severity: "low",
   confidence: "medium",
@@ -1130,7 +1110,7 @@ const RULE_SSH_PUBKEY: RuleMeta = {
   hndl: false,
   cwe: CWE_BROKEN_CRYPTO,
   sensitive: true,
-  message: "A classical SSH public key is forgeable by a quantum attacker.",
+  message: "Review SSH public-key authentication and identify the configured signing algorithms.",
   remediation:
     "Plan migration to PQC-capable SSH: prefer the mlkem768x25519-sha256 KEX (ML-KEM-768 hybrid, OpenSSH 10's default since Apr 2025); sntrup761x25519 is an acceptable interim. Rotate to PQC host keys as they land.",
 };
@@ -1181,6 +1161,11 @@ const sshCertDetector: Detector = {
   appliesTo: (f) => !hasExtension(f, DOC_EXTENSIONS),
   detect({ file, content }): Finding[] {
     const findings: Finding[] = [];
+
+    // Keep Go signer and host-key settings under this same SSH catalog entry
+    // and config scope. A signer alone never establishes its algorithm.
+    if (file.toLowerCase().endsWith(".go"))
+      findings.push(...goSshFindings(file, content, RULE_SSH_PUBKEY));
 
     // SSH public keys: ssh-rsa AAAA…, ecdsa-sha2-nistp256 …, ssh-ed25519 …
     eachMatch(RE_SSH_PUBKEY, content, (m) => {

@@ -23,10 +23,9 @@
  * stricter concern. Matching is greedy multiset per file, families only (not
  * ruleId), so it is robust to which rule fired.
  *
- * Unlike the tuned benchmark this is NOT gated at 1.000 — real-world recall < 1
- * is expected, and the false negatives it prints are the actionable output. The
- * floor assertion is a regression guard set just below the measured value. Set
- * `RECALL_DEBUG=1` to dump per-file found families for calibration.
+ * Keep every currently covered case visible, and track unclassified matches
+ * independently so a generic warning cannot silently replace a specific hit.
+ * Set RECALL_DEBUG=1 to inspect the per-file families.
  *
  * See docs/validation/recall-benchmark.md.
  */
@@ -261,30 +260,19 @@ async function loadLabels(): Promise<Labels> {
   return JSON.parse(await readFile(LABELS_PATH, "utf8")) as Labels;
 }
 
-/**
- * Overall floor, set just below the measured recall so a real regression fails
- * the build but the expected (documented) false negatives do not. Update when the
- * corpus or detectors change, per docs/validation/recall-benchmark.md.
- */
-const RECALL_FLOOR = 0.78; // measured 0.847; floor sits just below so real regressions fail.
-
-/**
- * Per-language floors. The overall floor alone hides a single-language regression:
- * one language can collapse while the others hold the aggregate above 0.78. Each
- * language therefore carries its own floor, set ~0.06–0.10 below its measured
- * recall so a 2-occurrence drop in ANY language fails CI while a single borderline
- * flip does not. Every supported language MUST appear here (a new language without
- * a floor fails loudly below), so detector parity stays a per-language commitment.
- */
+// These thresholds are for the checked-in corpus only. Keep the language
+// list explicit so additions require a deliberate baseline review.
+const RECALL_FLOOR = 1;
+const MAX_UNCLASSIFIED = 3;
 const PER_LANGUAGE_FLOOR: Readonly<Record<string, number>> = {
-  c: 0.85, // measured 0.933
-  csharp: 0.75, // measured 0.833
-  go: 0.68, // measured 0.760
-  java: 0.58, // measured 0.667
-  js: 0.88, // measured 0.955
-  python: 0.9, // measured 1.000
-  ruby: 0.72, // measured 0.800
-  rust: 0.8, // measured 0.889
+  c: 1,
+  csharp: 1,
+  go: 1,
+  java: 1,
+  js: 1,
+  python: 1,
+  ruby: 1,
+  rust: 1,
 };
 
 test("recall benchmark: detection recall over real-world idioms", async () => {
@@ -311,9 +299,13 @@ test("recall benchmark: detection recall over real-world idioms", async () => {
   printReport(report);
 
   // The corpus must stay non-trivial and cover every supported language.
-  assert.ok(report.totalExpected >= 60, `recall corpus shrank: ${report.totalExpected} < 60`);
+  assert.ok(report.totalExpected >= 176, `recall corpus shrank: ${report.totalExpected} < 176`);
   assert.ok(report.languages.size >= 8, `missing languages: only ${report.languages.size}/8`);
 
+  assert.ok(
+    report.wildcardHits <= MAX_UNCLASSIFIED,
+    `family attribution regressed: ${report.wildcardHits} unclassified matches`,
+  );
   const r = recall(report.overall);
   assert.ok(r >= RECALL_FLOOR, `recall regressed: ${r.toFixed(4)} < ${RECALL_FLOOR}`);
 

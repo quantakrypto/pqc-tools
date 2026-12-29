@@ -71,7 +71,7 @@ export default tseslint.config(
   // scripts/ are zero-dep Node utilities (not part of any tsconfig project);
   // lint them lightly without the type-aware program to avoid project errors.
   {
-    files: ["scripts/**/*.{js,mjs,cjs}", "validation/**/*.{js,mjs,cjs}"],
+    files: ["editors/vscode/**/*.mjs", "scripts/**/*.{js,mjs,cjs}", "validation/**/*.{js,mjs,cjs}"],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {
       globals: {

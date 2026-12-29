@@ -2,6 +2,8 @@
 
 **Find quantum-vulnerable cryptography in any codebase.**
 
+See the [feature guides](../../docs/roadmap-features/README.md) for native v2 manifests, historical comparisons, exact package inventories, coverage gates, detector packs and offline remediation plans.
+
 `qscan` walks a project and reports where it relies on classical asymmetric
 cryptography (RSA, (EC)DH, ECDSA, EdDSA, DSA, …) — the algorithms broken by a
 sufficiently large quantum computer, and the ones exposed to *harvest-now,
@@ -62,6 +64,8 @@ qscan [path] [options]
 | Flag | Description | Default |
 | --- | --- | --- |
 | `--format <human\|json\|sarif\|cbom\|evidence\|vex>` | Output format. | `human` |
+| `--detector-pack <file>` | Add a local [JSON detector pack](../../docs/roadmap-features/08-detectors.md). Repeatable. | — |
+| `--require-coverage` | Fail on empty or incomplete [scan coverage](../../docs/roadmap-features/07-coverage.md). | `false` |
 | `--cbom` | Alias for `--format cbom` (CycloneDX 1.6 CBOM). | — |
 | `-o, --output <file>` | Write the report to a file instead of stdout. | stdout |
 | `--severity-threshold <level>` | Exit 1 if any finding is at/above this level. One of `critical`, `high`, `medium`, `low`, `info`. | `high` |
@@ -148,6 +152,17 @@ Next step: migrate src/crypto.js — Use ML-KEM-768 (hybrid X25519MLKEM768).
 Color is emitted only when writing the human format to an interactive terminal
 (and is suppressed by the `NO_COLOR` environment variable). Reports written to a
 file or piped are always plain text.
+
+## Compare saved scans
+
+Save both reports with the same scanner version, root, filters and audit settings. Keep them outside the scanned tree. The following commands read the reports locally and never rerun the scan.
+
+```sh
+qscan diff before.json after.json
+qscan diff before.json after.json --format json
+```
+
+Use `qscan src --format json --no-snippets -o before.json` to capture the first report. Repeat after the change with `-o after.json`. The comparison preserves repeated matches and reports severity, inventory, readiness and HNDL changes. Missing coverage metadata, partial scans or different scopes produce observations only. JSON includes every occurrence and warning. A successful comparison exits 0 even when findings change. Invalid input exits 2.
 
 ## Baselines
 
@@ -311,6 +326,20 @@ qremediate . --llm --mode pr     # or stage them as a draft PR
 ```
 
 **Review the diff and test the edited application before relying on a fix.** The verifier checks detector results. It cannot establish runtime compatibility. `--mode apply` writes to the working tree. Draft PRs use an isolated git worktree and require a manual merge.
+
+### Review a saved remediation plan
+
+Save proposals once when you need to apply exactly the edits you reviewed. An ordinary second `--llm` run can produce a different proposal. The following example uses an existing private directory outside the project.
+
+```sh
+qremediate . --save-plan ../private/fixes.json
+qremediate . --review-plan ../private/fixes.json
+qremediate . --apply-plan ../private/fixes.json --approve-plan "$REVIEWED_SHA256"
+```
+
+Review the diff and copy the printed SHA-256 into `REVIEWED_SHA256` separately. Add `--llm` only when saving to request model proposals. If the plan includes any model edits, applying also requires `--apply-llm`. Review and application run locally without a provider or git. Both recheck the current findings and original bytes, the patch policy and the verifier. A stale or invalid target stops the whole plan before writes.
+
+**Keep plan files and reviews private.** The JSON includes full replacement files, which can contain secrets. Saving refuses to overwrite an existing file. A digest identifies the reviewed bytes and does not authenticate the author. Keep a backup and avoid concurrent edits. Recovery after an I/O failure is best effort.
 
 ## CI
 

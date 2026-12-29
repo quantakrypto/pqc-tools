@@ -253,6 +253,10 @@ export interface ScanOptions {
    * registry's detectors are used.
    */
   detectors?: Detector[];
+  /** Additive, data-only custom detectors. Safe to send to scan workers. */
+  detectorPacks?: import("./plugins.js").DetectorPack[];
+  /** Trusted callbacks registered by the caller. Never discovered or loaded from a scanned tree. */
+  detectorPlugins?: readonly import("./trusted-detectors.js").DetectorPlugin[];
   /**
    * Rule ids to suppress. Any finding whose `ruleId` is listed here is dropped
    * after detection. Serializable (a plain string array), so it is honoured on
@@ -327,15 +331,17 @@ export type CryptoPosture =
 /**
  * One algorithm this repository actually uses, with where it appears.
  *
- * Grouped by algorithm rather than one entry per call site. A large repository
+ * Grouped by algorithm and optional parameter set. A large repository
  * has thousands of AES calls, and a list of all of them is not an inventory, it
  * is a concordance: nobody reads it and the signal drowns. The count is the
  * scale, the locations are the evidence, and a reader who wants every site has
  * `--format json` and the findings.
  */
 export interface InventoryAsset {
-  /** As named in the code, e.g. "RSA", "ML-KEM-768", "AES-256". */
+  /** Canonical family label, e.g. "RSA", "ML-KEM", "AES-256". */
   algorithm: string;
+  /** Exact parameter identifier when observed, e.g. "768" or "SHA2-128s". */
+  parameterSet?: string;
   /** What it is used for. */
   kind: "kem" | "signature" | "key-agreement" | "symmetric" | "hash" | "other";
   posture: CryptoPosture;
@@ -379,8 +385,41 @@ export interface ScanDiagnostics {
   skippedMinified: number;
 }
 
+/** Selection and detector inputs needed to compare two qScan reports. */
+export interface ScanScope {
+  selection: "full" | "files";
+  /** Digest of effective filters, detector ids, rules and size limits. */
+  settings: string;
+  baseline: boolean;
+  audit: boolean;
+  auditIncomplete: boolean;
+}
+
+/** Counts refer to entries encountered, never inferred contents of pruned directories. */
+export interface ScanSkips {
+  unreadable: number;
+  oversized: number;
+  generated: number;
+  binary: number;
+  excluded: number;
+  ignoredDirectories: number;
+  symlinks: number;
+}
+
+/** Coverage of the selected scope before baseline or display filters. */
+export interface ScanCoverage {
+  status: "complete" | "partial" | "empty";
+  filesScanned: number;
+  sourceEnabled: boolean;
+  sourceFiles: number;
+  skipped: ScanSkips;
+  byConfidence: Record<Confidence, number>;
+  auditDiagnostics: number;
+}
+
 /** The full result of a scan. */
 export interface ScanResult<Score extends number | null = number> {
+  scope?: ScanScope;
   /** The scan root (as provided). */
   root: string;
   findings: Finding[];
@@ -390,6 +429,7 @@ export interface ScanResult<Score extends number | null = number> {
    * Optional for backward compatibility with hand-built results.
    */
   diagnostics?: ScanDiagnostics;
+  coverage?: ScanCoverage;
   /**
    * Of `filesScanned`, how many were in a source language the scanner can actually
    * analyze for inline crypto (the 13 packs: JS/TS, Python, Go, Java/Kotlin/Scala,

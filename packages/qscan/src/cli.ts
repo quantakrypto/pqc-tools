@@ -16,10 +16,13 @@ import { fileURLToPath } from "node:url";
 
 import { ConfigError } from "@quantakrypto/core";
 
+import { emitV2, verifyV2 } from "./agility-v2.js";
 import { ArgError, parseArgs } from "./args.js";
 import type { ParsedArgs, QscanOptions } from "./args.js";
 import { resolveColor } from "./color.js";
 import { resolveConfig } from "./config.js";
+import { runDiff } from "./diff.js";
+import { runDependencies } from "./dependency-cli.js";
 import { HELP_TEXT, versionLine } from "./help.js";
 import {
   EXIT,
@@ -32,6 +35,17 @@ import type { QscanRun } from "./index.js";
 
 /** Run the CLI and return the desired process exit code (never throws). */
 export async function main(argv: readonly string[]): Promise<number> {
+  if (argv[0] === "diff") {
+    try {
+      await writeStdout((await runDiff(argv.slice(1))) + "\n");
+      return EXIT.OK;
+    } catch (err) {
+      process.stderr.write(
+        "qscan diff: " + (err instanceof Error ? err.message : String(err)) + "\n",
+      );
+      return EXIT.ERROR;
+    }
+  }
   let parsed: ParsedArgs;
   try {
     parsed = parseArgs(argv);
@@ -51,6 +65,23 @@ export async function main(argv: readonly string[]): Promise<number> {
   if (parsed.kind === "version") {
     process.stdout.write(`${versionLine()}\n`);
     return EXIT.OK;
+  }
+
+  if (parsed.kind === "dependencies") {
+    try {
+      const { report, complete } = await runDependencies(parsed);
+      if (!parsed.output) await writeStdout(report);
+      if (!complete) {
+        process.stderr.write(
+          "qscan: OpenCBOM lookup incomplete. The report retains local evidence and marks unknown packages.\n",
+        );
+        return EXIT.ERROR;
+      }
+      return EXIT.OK;
+    } catch (err) {
+      process.stderr.write("qscan: " + (err instanceof Error ? err.message : String(err)) + "\n");
+      return EXIT.ERROR;
+    }
   }
 
   // `qscan hndl init`: scaffold an hndl.yml from a seeding scan. Refuses to
@@ -79,6 +110,28 @@ export async function main(argv: readonly string[]): Promise<number> {
       }
       const message = err instanceof Error ? err.message : String(err);
       process.stderr.write(`qscan: ${message}\n`);
+      return EXIT.ERROR;
+    }
+  }
+
+  if (parsed.kind === "crypto-agility-emit-v2" || parsed.kind === "crypto-agility-verify") {
+    try {
+      if (parsed.kind === "crypto-agility-emit-v2") {
+        const encoded = await emitV2(parsed);
+        if (!parsed.options.output) await writeStdout(encoded);
+      } else {
+        const validation = await verifyV2(parsed);
+        if (!validation.valid) {
+          process.stderr.write("qscan: " + validation.errors.join("\n") + "\n");
+          return EXIT.FINDINGS;
+        }
+        process.stdout.write(
+          "qscan: v2 manifest matches the supplied local qScan source. Signer identity and live deployment remain unverified.\n",
+        );
+      }
+      return EXIT.OK;
+    } catch (err) {
+      process.stderr.write("qscan: " + (err instanceof Error ? err.message : String(err)) + "\n");
       return EXIT.ERROR;
     }
   }
@@ -192,6 +245,11 @@ export async function main(argv: readonly string[]): Promise<number> {
     return EXIT.ERROR;
   }
 
+  if (!options.quiet && options.requireCoverage && run.result.coverage?.status !== "complete") {
+    process.stderr.write(
+      `qscan: required coverage is ${run.result.coverage?.status ?? "unknown"}\n`,
+    );
+  }
   if (!options.quiet && run.auditDiagnostics) {
     for (const d of run.auditDiagnostics) {
       process.stderr.write(`qscan: audit: ${d}\n`);
