@@ -260,3 +260,95 @@ test("writing a baseline still reports skipped Python audits", async (t) => {
   assert.match(err, /pyproject\.toml skipped/);
   assert.match(err, /wrote baseline/);
 });
+
+test("v2 emit and verify bind a native source scan and reject tampered bytes", async (t) => {
+  const dir = await makeCryptoFixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, "qscan-v1.json");
+  const manifest = join(dir, "manifest.json");
+  const profiles = join(dir, "profiles.json");
+  await writeFile(
+    profiles,
+    await readFile(new URL("../../core/test/fixtures/agility/profiles.json", import.meta.url)),
+  );
+  const flags = [
+    "--repository",
+    "example/project",
+    "--commit",
+    "1234",
+    "--profiles",
+    profiles,
+    "--expires-at",
+    new Date(Date.now() + 86400000).toISOString(),
+  ];
+  const emit = ["crypto-agility", "emit", dir, "--manifest-version", "2", ...flags, "-o", manifest];
+  const verify = ["crypto-agility", "verify", manifest, "--source", source, ...flags];
+  const result = await capture(() => main(emit));
+  assert.equal(result.code, 0, result.err);
+  const v1 = await readFile(source, "utf8");
+  const v2 = JSON.parse(await readFile(manifest, "utf8"));
+  assert.equal(JSON.parse(v1).subject.repository, "example/project");
+  assert.ok(
+    v2.observations.some((o) => o.capability === "source-uses:RSA" && o.method === "inferred"),
+  );
+  assert.equal(v2.observations.at(-1).value, "unknown");
+  assert.equal((await capture(() => main(["crypto-agility", "validate", manifest]))).code, 0);
+  const checked = await capture(() => main(verify));
+  assert.equal(checked.code, 0, checked.err);
+  assert.match(checked.out, /unverified/);
+  assert.equal((await capture(() => main(emit))).code, 2);
+  assert.equal(await readFile(source, "utf8"), v1);
+  await writeFile(source, v1 + " ");
+  assert.equal((await capture(() => main(verify))).code, 1);
+  assert.equal((await capture(() => main(["crypto-agility", "verify", manifest]))).code, 2);
+});
+
+test("v2 conversion matches the reference output and preserves every original input", async (t) => {
+  const dir = await makeCleanFixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fixture = (name: string) =>
+    readFile(new URL("../../core/test/fixtures/agility/" + name, import.meta.url));
+  const source = join(dir, "original.json");
+  const profiles = join(dir, "profiles.json");
+  await writeFile(source, await fixture("qscan-v1.txt"));
+  await writeFile(profiles, await fixture("profiles.json"));
+  const args = [
+    "crypto-agility",
+    "emit",
+    "--manifest-version=2",
+    "--source",
+    source,
+    "--repository",
+    "quantakrypto/test-fixture",
+    "--commit",
+    "1".repeat(40),
+    "--profiles",
+    profiles,
+    "--expires-at",
+    "2026-10-13T00:00:00Z",
+  ];
+  const result = await capture(() => main(args));
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(Buffer.from(result.out), await fixture("qscan-v2.txt"));
+  for (const extra of [
+    ["--hybrid-kex"],
+    [dir],
+    ["-o", source],
+    ["-o", profiles],
+    ["-o", join(dir, "qscan-v1.json")],
+  ]) {
+    assert.equal((await capture(() => main([...args, ...extra]))).code, 2);
+  }
+  const target = join(dir, "v2.json");
+  assert.equal((await capture(() => main([...args, "-o", target]))).code, 0);
+  assert.deepEqual(await readFile(target), await fixture("qscan-v2.txt"));
+  assert.deepEqual(await readFile(join(dir, "qscan-v1.json")), await readFile(source));
+  assert.deepEqual(await readFile(source), await fixture("qscan-v1.txt"));
+  assert.deepEqual(await readFile(profiles), await fixture("profiles.json"));
+  assert.equal((await capture(() => main([...args, "-o", join(dir, "other.json")]))).code, 2);
+  await writeFile(target, '{"version":1,"version":2}');
+  assert.match(
+    (await capture(() => main(["crypto-agility", "validate", target]))).err,
+    /duplicate JSON member/,
+  );
+});

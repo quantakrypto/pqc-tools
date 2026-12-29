@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { ConfigError } from "@quantakrypto/core";
 
+import { emitV2, verifyV2 } from "./agility-v2.js";
 import { ArgError, parseArgs } from "./args.js";
 import type { ParsedArgs, QscanOptions } from "./args.js";
 import { resolveColor } from "./color.js";
@@ -79,6 +80,28 @@ export async function main(argv: readonly string[]): Promise<number> {
       }
       const message = err instanceof Error ? err.message : String(err);
       process.stderr.write(`qscan: ${message}\n`);
+      return EXIT.ERROR;
+    }
+  }
+
+  if (parsed.kind === "crypto-agility-emit-v2" || parsed.kind === "crypto-agility-verify") {
+    try {
+      if (parsed.kind === "crypto-agility-emit-v2") {
+        const encoded = await emitV2(parsed);
+        if (!parsed.options.output) await writeStdout(encoded);
+      } else {
+        const validation = await verifyV2(parsed);
+        if (!validation.valid) {
+          process.stderr.write("qscan: " + validation.errors.join("\n") + "\n");
+          return EXIT.FINDINGS;
+        }
+        process.stdout.write(
+          "qscan: v2 manifest matches the supplied local qScan source. Signer identity and live deployment remain unverified.\n",
+        );
+      }
+      return EXIT.OK;
+    } catch (err) {
+      process.stderr.write("qscan: " + (err instanceof Error ? err.message : String(err)) + "\n");
       return EXIT.ERROR;
     }
   }

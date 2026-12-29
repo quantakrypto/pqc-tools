@@ -14,7 +14,8 @@ USAGE
   qscan [path] [options]
   qscan hndl init [path]        Scaffold an hndl.yml data map (see --hndl)
   qscan crypto-agility emit [path]    Write a crypto-agility manifest (exits 0)
-  qscan crypto-agility validate <file>  Check a local manifest against the schema
+  qscan crypto-agility validate <file>  Check a local v1 or v2 manifest
+  qscan crypto-agility verify <file>  Check v2 against --source, --repository and --commit
 
 ARGUMENTS
   path                          Directory or file to scan (default: ".")
@@ -119,6 +120,12 @@ OPTIONS
                                 algorithm families, policy deadlines. Combine with
                                 --attestation / --hybrid-kex / --policy / -o.
                                 See docs/CRYPTO-AGILITY-MANIFEST.md
+  --manifest-version 2          Use with crypto-agility emit. Supply --repository,
+                                --commit, --profiles <file> and --expires-at <UTC>.
+                                Scan a path or convert --source <v1.json>. New files
+                                only. Keep qscan-v1.json as exact source evidence.
+                                Verify accepts optional --profiles and --expires-at
+                                to pin declarations. See docs/roadmap-features/03-agility.md
   --attestation <url>           Record a posture-credential URL in the manifest
                                 (recorded verbatim, never fetched; offline boundary)
   --hybrid-kex / --no-hybrid-kex

@@ -36,6 +36,8 @@ import {
   scanParallel,
   signReadinessReport,
   validateCryptoAgilityManifest,
+  validateCryptoAgilityManifestV2,
+  parseBoundedJson,
 } from "@quantakrypto/core";
 import type {
   Baseline,
@@ -51,6 +53,7 @@ import type {
   SecurityTier,
 } from "@quantakrypto/core";
 import type { MandateEvaluation } from "@quantakrypto/core";
+import { readBoundedFile } from "./local-json.js";
 import { commandSigner } from "./sign.js";
 import { repoHeadRequest } from "./provenance-net.js";
 
@@ -553,7 +556,7 @@ export interface CryptoAgilityEmitResult {
  * assert hybrid-KEX use.
  */
 export async function runCryptoAgilityEmit(
-  opts: Partial<QscanOptions> & { path: string },
+  opts: Partial<QscanOptions> & { path: string; repository?: string; commit?: string },
   hooks: RunQscanHooks = {},
 ): Promise<CryptoAgilityEmitResult> {
   const options: QscanOptions = { ...defaultOptions(), ...opts };
@@ -570,8 +573,8 @@ export async function runCryptoAgilityEmit(
     ...(options.attestation ? { attestationUrl: options.attestation } : {}),
     ...(options.hybridKexInUse !== undefined ? { hybridKexInUse: options.hybridKexInUse } : {}),
     ...(policy ? { policy } : {}),
-    ...(process.env.GITHUB_REPOSITORY ? { repository: process.env.GITHUB_REPOSITORY } : {}),
-    ...(process.env.GITHUB_SHA ? { commit: process.env.GITHUB_SHA } : {}),
+    repository: opts.repository ?? (process.env.GITHUB_REPOSITORY || undefined),
+    commit: opts.commit ?? (process.env.GITHUB_SHA || undefined),
   });
   return { result, manifest: JSON.stringify(manifest, null, 2) };
 }
@@ -579,21 +582,22 @@ export async function runCryptoAgilityEmit(
 /**
  * Validate a LOCAL crypto-agility manifest file against the schema
  * (`qscan crypto-agility validate <file>`). Reads and parses the file, then defers
- * to core's {@link validateCryptoAgilityManifest}. Strictly offline: it never
+ * to the matching v1 or v2 core validator. Strictly offline: it never
  * fetches a URL (the attestation link and any remote manifest are a website-side
- * concern). Read / parse failures propagate to the CLI as an I/O error (exit 2); a
- * successfully-parsed but non-conforming manifest returns `{ valid: false }` and the
- * CLI exits non-zero.
+ * concern). Read failures propagate to the CLI as an I/O error (exit 2). Bad
+ * JSON or a non-conforming manifest returns `{ valid: false }` (exit 1).
  */
 export async function runCryptoAgilityValidate(file: string): Promise<ManifestValidation> {
-  const text = await readFile(file, "utf8");
+  const bytes = await readBoundedFile(file);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = parseBoundedJson(bytes);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { valid: false, errors: [`not valid JSON: ${message}`] };
   }
+  if (typeof parsed === "object" && parsed && "version" in parsed && parsed.version === 2)
+    return validateCryptoAgilityManifestV2(parsed);
   return validateCryptoAgilityManifest(parsed);
 }
 

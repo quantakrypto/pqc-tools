@@ -254,3 +254,17 @@ export {
   CWE_HARDCODED_KEY,
   CWE_RISKY_PRIMITIVE,
 } from "./cwe.js";
+
+export { parseBoundedJson } from "./bounded-json.js";
+export {
+  buildCryptoAgilityManifestV2,
+  encodeCryptoAgilityManifestV2,
+  validateCryptoAgilityManifestV2,
+  verifyCryptoAgilityManifestV2,
+} from "./crypto-agility-v2.js";
+export type {
+  CryptoAgilityBinding,
+  CryptoAgilityManifestV2,
+  CryptoAgilityProfileV2,
+  CryptoAgilityV2Options,
+} from "./crypto-agility-v2.js";
