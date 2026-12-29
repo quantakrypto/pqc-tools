@@ -18,6 +18,8 @@ import {
   buildRemediateRequest,
   buildTriageRequest,
   compareFindings,
+  compareScans,
+  formatScanComparison,
   detectors,
   fingerprintFinding,
   isManifestFile,
@@ -232,10 +234,11 @@ const scanPathTool: ToolDefinition = {
     if (!scanned.ok) return scanned.result;
     const result = scanned.value;
     if (format === "json") {
-      const findings = result.findings.map((f) => {
-        if (!f.sensitive) return f;
-        return { ...f, location: { ...f.location, snippet: undefined } };
-      });
+      const findings = result.findings.map((f) => ({
+        ...f,
+        fingerprint: fingerprintFinding(f),
+        location: f.sensitive ? { ...f.location, snippet: undefined } : f.location,
+      }));
       return textResult(JSON.stringify({ ...result, findings }, null, 2));
     }
     return textResult(summarizeScan(result));
@@ -1016,6 +1019,34 @@ const VERDICT_ITEM_SCHEMA = {
   required: ["fingerprint", "exposureScore", "priority", "rationale"],
 };
 
+const compareScansTool: ToolDefinition = {
+  name: "compare_scans",
+  description:
+    "Compare two complete qScan or scan_path JSON reports offline. Returns occurrence, severity, coverage and inventory changes without snippets.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      before: { type: "object", description: "Earlier qScan JSON report." },
+      after: { type: "object", description: "Later qScan JSON report." },
+    },
+    required: ["before", "after"],
+    additionalProperties: false,
+  },
+  async handler(args): Promise<ToolResult> {
+    try {
+      const diff = compareScans(args.before, args.after);
+      return {
+        content: [
+          { type: "text", text: formatScanComparison(diff) },
+          { type: "text", text: JSON.stringify(diff) },
+        ],
+      };
+    } catch {
+      return errorResult("compare_scans requires two valid qScan JSON reports.");
+    }
+  },
+};
+
 const scoreDeltaTool: ToolDefinition = {
   name: "score_delta",
   description:
@@ -1521,6 +1552,7 @@ export const quantakryptoTools: ToolDefinition[] = [
   verifyFixTool,
   checkDependencyTool,
   scoreDeltaTool,
+  compareScansTool,
   // BYOK triage + remediation — deterministic request/apply (host agent reasons; offline).
   triageFindingsTool,
   applyTriageTool,

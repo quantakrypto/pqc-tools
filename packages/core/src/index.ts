@@ -17,6 +17,8 @@ export type { SarifLog } from "./report.js";
 
 // Core orchestration + built-in detector set.
 export { scan, detectors, detectFile, compareFindings } from "./scan.js";
+export { compareScans, formatScanComparison } from "./compare.js";
+export type { ScanComparison, FindingOccurrence, AssetChange } from "./compare.js";
 
 // Snippet-level fix verification (shared by MCP verify_fix + remediation).
 export { verifyFix, languageToExtension } from "./verify.js";

@@ -258,6 +258,15 @@ export async function runQscan(
     auditDiagnostics = [...advisories.diagnostics, ...provenance.diagnostics];
   }
 
+  if (result.scope) {
+    result.scope = {
+      ...result.scope,
+      baseline: !!options.baseline,
+      audit: !!options.audit,
+      auditIncomplete: !!auditDiagnostics?.length,
+    };
+  }
+
   // --write-baseline: snapshot every finding, persist, and exit cleanly.
   if (options.writeBaseline) {
     const baseline = await saveBaseline(options.writeBaseline, result.findings);
@@ -685,3 +694,5 @@ export function renderReport(
 
 /** Re-export the core result types consumers commonly need. */
 export type { Finding, ScanResult, ScanOptions } from "@quantakrypto/core";
+
+export { readScanSnapshot } from "./diff.js";

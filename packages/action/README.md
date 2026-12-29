@@ -90,6 +90,7 @@ A ready-to-copy workflow lives at
 | `format` | `sarif` | Report format written to `output`: `sarif` or `json`. |
 | `output` | `quantakrypto.sarif.json` | Path of the report file to write (relative to the workspace). |
 | `baseline` | _(none)_ | File written by `qscan --write-baseline`. Each accepted occurrence suppresses one match for the severity check. |
+| `compare-with` | _(none)_ | Workspace path to a previous qScan JSON report. Adds pre-baseline changes to the job summary in scan mode. |
 | `comment-pr` | `false` | When `true` (and a token + PR context exist), post a summary comment on the PR. Never fails the build. |
 | `github-token` | _(none)_ | Token used to comment on the PR. Usually `${{ github.token }}`. |
 | `redact-snippets` | `false` | Omit source snippets from all findings in the report. The Action always omits sensitive snippets. Inventory locations contain only file paths and coordinates. |
@@ -219,6 +220,12 @@ In scan mode, either of two checks can fail the job with exit code 1.
 - **Mandate.** A prohibited finding fails the job at its disallow deadline or earlier under `lead-months` or `fail-now`. The mandate check evaluates all findings even when the severity check is disabled or a baseline accepts them. A policy acknowledgement applies only to early enforcement.
 
 The Action writes the report, sets outputs and annotates new findings before applying these checks. Input errors and scan failures also fail the job.
+
+## Compare with a previous scan
+
+Save an earlier run's `format: json` artifact and restore it to a path such as `history/before.json` inside the workspace. Configure `path: src` in both runs so the scanner skips the artifact. Set `compare-with: history/before.json` in the later run. Keep the same workspace path, scanner version and filters across runs.
+
+The job summary shows changes in findings, severity, readiness, HNDL and inventory before baseline suppression. The comparison leaves the report, PR comment and gates unchanged. Partial or mismatched scans show observations only. An invalid, missing or out-of-workspace report fails the step, as does a report that points to the current output.
 
 ## How baselines work
 

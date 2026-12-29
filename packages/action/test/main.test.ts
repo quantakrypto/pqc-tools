@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -709,4 +709,39 @@ test("the Action explains only rows within the calendar lead window", () => {
     const ev = evaluateMandates([rsaFinding], ["cnsa-2.0"], new Date(day));
     assert.equal(mandateGateRows(ev, { leadMonths: 1 }).length, count);
   }
+});
+
+test("compare-with reports historical changes separately from gates and rejects unsafe or invalid inputs", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "qk-compare-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ws = join(root, "project");
+  mkdirSync(join(ws, "src"), { recursive: true });
+  const file = join(ws, "src", "a.ts");
+  writeFileSync(file, "crypto.createECDH('prime256v1');\n");
+  const env: NodeJS.ProcessEnv = {
+    GITHUB_WORKSPACE: ws,
+    INPUT_PATH: "src",
+    INPUT_FORMAT: "json",
+    INPUT_OUTPUT: "before.json",
+    "INPUT_FAIL-ON-FINDINGS": "false",
+  };
+  await run(env);
+  writeFileSync(file, "const x = 1;\n");
+  env.INPUT_OUTPUT = "after.json";
+  env.GITHUB_STEP_SUMMARY = join(ws, "summary.md");
+  env["INPUT_COMPARE-WITH"] = "before.json";
+  await run(env);
+  assert.match(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), /0 introduced, 1 resolved/);
+  assert.equal(JSON.parse(readFileSync(join(ws, "after.json"), "utf8")).findings.length, 0);
+  env["INPUT_COMPARE-WITH"] = "after.json";
+  await assert.rejects(() => run(env), /separate from output/);
+  env["INPUT_COMPARE-WITH"] = "../outside.json";
+  await assert.rejects(() => run(env), /escapes the workspace/);
+  writeFileSync(join(root, "outside.json"), "{}");
+  symlinkSync(join(root, "outside.json"), join(ws, "alias.json"));
+  env["INPUT_COMPARE-WITH"] = "alias.json";
+  await assert.rejects(() => run(env), /escapes the workspace/);
+  writeFileSync(join(ws, "bad.json"), "{private");
+  env["INPUT_COMPARE-WITH"] = "bad.json";
+  await assert.rejects(() => run(env), /Invalid JSON in compare-with/);
 });

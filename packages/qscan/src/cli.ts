@@ -21,6 +21,7 @@ import { ArgError, parseArgs } from "./args.js";
 import type { ParsedArgs, QscanOptions } from "./args.js";
 import { resolveColor } from "./color.js";
 import { resolveConfig } from "./config.js";
+import { runDiff } from "./diff.js";
 import { HELP_TEXT, versionLine } from "./help.js";
 import {
   EXIT,
@@ -33,6 +34,17 @@ import type { QscanRun } from "./index.js";
 
 /** Run the CLI and return the desired process exit code (never throws). */
 export async function main(argv: readonly string[]): Promise<number> {
+  if (argv[0] === "diff") {
+    try {
+      await writeStdout((await runDiff(argv.slice(1))) + "\n");
+      return EXIT.OK;
+    } catch (err) {
+      process.stderr.write(
+        "qscan diff: " + (err instanceof Error ? err.message : String(err)) + "\n",
+      );
+      return EXIT.ERROR;
+    }
+  }
   let parsed: ParsedArgs;
   try {
     parsed = parseArgs(argv);

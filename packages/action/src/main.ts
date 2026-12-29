@@ -41,6 +41,7 @@ import type {
   Severity,
 } from "@quantakrypto/core";
 import { renderReport, runQscan } from "@quantakrypto/qscan";
+import { historySummary } from "./history.js";
 import { assertCheckConfig, parseChecks, type CheckId } from "./checks.js";
 import { runConformanceCheck, runProbeCheck } from "./extra-checks.js";
 import {
@@ -90,6 +91,7 @@ interface ActionInputs {
   format: "sarif" | "json";
   output: string;
   baseline?: string;
+  compareWith?: string;
   commentPr: boolean;
   githubToken?: string;
   redactSnippets: boolean;
@@ -167,6 +169,7 @@ export function readInputs(env: NodeJS.ProcessEnv = process.env): ActionInputs {
     format,
     output: getInput("output", env) || DEFAULT_OUTPUT,
     baseline: baseline || undefined,
+    compareWith: getInput("compare-with", env) || undefined,
     commentPr: getBooleanInput("comment-pr", false, env),
     githubToken: githubToken || undefined,
     redactSnippets: getBooleanInput("redact-snippets", false, env),
@@ -837,6 +840,14 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   }
 
   const outputPath = resolveInWorkspace(inputs.output, env);
+  const history = inputs.compareWith
+    ? await historySummary(
+        resolveInWorkspace(".", env),
+        resolveInWorkspace(inputs.compareWith, env),
+        outputPath,
+        result,
+      )
+    : undefined;
   await mkdir(dirname(outputPath), { recursive: true });
   // qScan's renderReport is the single source of truth for report serialization
   // (and threads redactSnippets + the full SARIF rule catalog, incl. the
@@ -868,6 +879,7 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   // a fork PR (where commenting needs a token it may not have) still surfaces the
   // scan. Best-effort; a summary-write failure never breaks the build.
   appendStepSummary(buildSummary(result, newFindings, inputs.severityThreshold, mandateEval), env);
+  if (history) appendStepSummary(history, env);
 
   // Optional PR comment (best-effort, never fatal).
   if (inputs.commentPr && inputs.githubToken) {

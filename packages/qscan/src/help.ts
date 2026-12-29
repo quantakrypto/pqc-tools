@@ -12,6 +12,7 @@ export const HELP_TEXT = `qscan — find quantum-vulnerable cryptography in any 
 
 USAGE
   qscan [path] [options]
+  qscan diff <before.json> <after.json> [--format human|json]  Compare saved reports offline
   qscan hndl init [path]        Scaffold an hndl.yml data map (see --hndl)
   qscan crypto-agility emit [path]    Write a crypto-agility manifest (exits 0)
   qscan crypto-agility validate <file>  Check a local v1 or v2 manifest

@@ -23,6 +23,7 @@ import { buildInventory } from "./inventory.js";
 import { compareFindings, scan, scanWithFiles } from "./scan.js";
 import { AbortError, BudgetExceededError } from "./errors.js";
 import { VERSION } from "./version.js";
+import { scanScope } from "./scope.js";
 
 /** One unit of work dispatched to a worker. */
 export interface ScanChunk {
@@ -227,6 +228,7 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
 
   return {
     root: options.root,
+    scope: scanScope(options),
     findings: merged.findings,
     filesScanned: merged.filesScanned,
     analyzedFiles: merged.analyzedFiles,

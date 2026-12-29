@@ -352,3 +352,39 @@ test("v2 conversion matches the reference output and preserves every original in
     /duplicate JSON member/,
   );
 });
+
+test("diff reads saved redacted JSON offline, and does not infer resolutions from a baseline", async (t) => {
+  const root = await makeCryptoFixture();
+  const reports = await mkdtemp(join(tmpdir(), "qscan-diff-"));
+  t.after(async () => {
+    for (const dir of [root, reports]) await rm(dir, { recursive: true, force: true });
+  });
+  const before = join(reports, "before.json");
+  const after = join(reports, "after.json");
+  const base = join(reports, "baseline.json");
+  const args = [root, "--format", "json", "--no-snippets", "--output"];
+  assert.equal((await capture(() => main([...args, before]))).code, EXIT.FINDINGS);
+  assert.equal((await capture(() => main([root, "--write-baseline", base]))).code, EXIT.OK);
+  assert.equal((await capture(() => main([...args, after, "--baseline", base]))).code, EXIT.OK);
+  const diff = ["diff", before, after];
+  const partial = await capture(() => main([...diff, "--format=json"]));
+  assert.equal(partial.code, EXIT.OK, partial.err);
+  assert.equal(JSON.parse(partial.out).resolved.length, 0);
+  assert.equal(JSON.parse(partial.out).onlyBefore.length, 1);
+  await writeFile(join(root, "keys.ts"), "export const x = 1;\n");
+  assert.equal((await capture(() => main([...args, after]))).code, EXIT.OK);
+  await rm(root, { recursive: true, force: true });
+  const observed = await capture(() => main(diff));
+  assert.equal(observed.code, EXIT.OK, observed.err);
+  assert.match(observed.out, /Resolved \(1\)/);
+  assert.match(observed.out, /node-crypto-keygen/);
+  assert.doesNotMatch(observed.out, /generateKeyPairSync/);
+  assert.equal((await capture(() => main([...diff, "--format", "sarif"]))).code, EXIT.ERROR);
+  assert.equal((await capture(() => main(["diff", before, base]))).code, EXIT.ERROR);
+  await writeFile(after, '{"root":"a","root":"b"}');
+  assert.match((await capture(() => main(diff))).err, /Invalid JSON/);
+  await writeFile(after, "{ malformed private text");
+  const bad = await capture(() => main(diff));
+  assert.equal(bad.code, EXIT.ERROR);
+  assert.doesNotMatch(bad.err, /private text/);
+});

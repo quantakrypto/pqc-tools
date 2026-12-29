@@ -381,8 +381,19 @@ export interface ScanDiagnostics {
   skippedMinified: number;
 }
 
+/** Selection and detector inputs needed to compare two qScan reports. */
+export interface ScanScope {
+  selection: "full" | "files";
+  /** Digest of effective filters, detector ids, rules and size limits. */
+  settings: string;
+  baseline: boolean;
+  audit: boolean;
+  auditIncomplete: boolean;
+}
+
 /** The full result of a scan. */
 export interface ScanResult<Score extends number | null = number> {
+  scope?: ScanScope;
   /** The scan root (as provided). */
   root: string;
   findings: Finding[];

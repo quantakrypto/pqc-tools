@@ -326,6 +326,7 @@ export function toJson(
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
     filesScanned: result.filesScanned,
+    ...(result.scope ? { scope: result.scope } : {}),
     ...(result.analyzedFiles !== undefined ? { analyzedFiles: result.analyzedFiles } : {}),
     ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
     inventory: {

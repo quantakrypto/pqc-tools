@@ -165,6 +165,7 @@ fixed that the scanner still flags.
 - **`apply_verified_patch`** checks a proposed full-file edit in memory. Pass the current `finding`, `originalContent` and `newContent`. The target must identify a single occurrence in the original. Approval requires clearing its rule, introducing no new findings or additional occurrences, and satisfying the patch policy and size limits. Review the diff before writing it. The tool never writes the file.
 - **`check_dependency`** — look a package `name` (+ `ecosystem`, default npm) up
   in the vulnerable-dependency database. No filesystem access.
+- **`compare_scans`** accepts `{ before, after }` with two complete JSON reports from qScan or `scan_path`. It returns a text summary followed by JSON containing occurrence, severity and inventory changes. Incomplete or different scan scopes produce observations only. It reads no files and returns no source snippets.
 - **`score_delta`** — readiness-score / HNDL change between two finding sets
   (`before`, `after` from `scan_path --format json`). No filesystem access.
 - **`triage_findings`** — deterministic, offline, key-free. Emits a triage
@@ -224,7 +225,7 @@ is reachable by untrusted peers:
   they are exposed only when `QUANTAKRYPTO_MCP_ALLOW_FS=1`. The knowledge /
   copilot tools that take no path (`explain_finding`, `suggest_hybrid`,
   `list_rules`, `get_fix_examples`, `verify_fix`, `check_dependency`,
-  `score_delta`, `triage_findings`, `apply_triage`, `remediate_findings`) are
+  `compare_scans`, `score_delta`, `triage_findings`, `apply_triage`, `remediate_findings`) are
   always available. `tools/list` and `tools/call` both reflect the gating.
 - **The networked probe tool is disabled by default.** `probe_endpoint` (active
   TLS/SSH probing) is the only tool that opens a socket. Over HTTP it is exposed

@@ -149,6 +149,17 @@ Color is emitted only when writing the human format to an interactive terminal
 (and is suppressed by the `NO_COLOR` environment variable). Reports written to a
 file or piped are always plain text.
 
+## Compare saved scans
+
+Save both reports with the same scanner version, root, filters and audit settings. Keep them outside the scanned tree. The following commands read the reports locally and never rerun the scan.
+
+```sh
+qscan diff before.json after.json
+qscan diff before.json after.json --format json
+```
+
+Use `qscan src --format json --no-snippets -o before.json` to capture the first report. Repeat after the change with `-o after.json`. The comparison preserves repeated matches and reports severity, inventory, readiness and HNDL changes. Missing coverage metadata, partial scans or different scopes produce observations only. JSON includes every occurrence and warning. A successful comparison exits 0 even when findings change. Invalid input exits 2.
+
 ## Baselines
 
 A baseline records how many occurrences of each finding you accept. qScan, the GitHub Action and [`@quantakrypto/core`](../core) share the same format. The CLI removes accepted occurrences from the findings list. The inventory, readiness score and mandate check still cover the full scan.

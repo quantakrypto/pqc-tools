@@ -38,6 +38,7 @@ const CODE_ONLY_RULES: ReadonlySet<string> = new Set([
   "rust-jwt-algorithm",
 ]);
 import { hashContent, loadCache, rulesetFingerprint, saveCache } from "./cache.js";
+import { scanScope } from "./scope.js";
 import type { CacheEntry } from "./cache.js";
 import { builtinDetectors, defaultRegistry, detectorScope } from "./registry.js";
 import { isManifestFile, scanManifest } from "./dependencies.js";
@@ -247,6 +248,7 @@ export async function scanWithFiles(
 
   return {
     root: options.root,
+    scope: scanScope(options),
     findings,
     filesScanned,
     analyzedFiles,

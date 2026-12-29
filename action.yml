@@ -94,6 +94,11 @@ inputs:
     description: "Path of the report file to write (relative to the workspace)."
     required: false
     default: "quantakrypto.sarif.json"
+  compare-with:
+    description: >-
+      Path to a previous qScan JSON report inside the workspace. Adds a historical
+      comparison to the scan job summary without changing the severity gate.
+    required: false
   baseline:
     description: >-
       Optional path to a baseline file written by `qscan --write-baseline`
