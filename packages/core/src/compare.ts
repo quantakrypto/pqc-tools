@@ -43,8 +43,8 @@ export interface ScanComparison {
   assets: AssetChange[];
 }
 
-type Snapshot = ScanResult & { coverage?: { status: string } };
-type Asset = InventoryAsset & { parameterSet?: string };
+type Snapshot = ScanResult;
+type Asset = InventoryAsset;
 
 const nonempty = (s: unknown) => typeof s === "string" && s.trim().length > 0;
 const count = (n: number) => Number.isSafeInteger(n) && n >= 0;
@@ -109,7 +109,8 @@ function readSnapshot(input: unknown, side: string, warnings: string[]) {
   }
   if (
     !filesScanned ||
-    !analyzedFiles ||
+    analyzedFiles === undefined ||
+    (!analyzedFiles && coverage?.sourceEnabled !== false) ||
     !count(analyzedFiles) ||
     analyzedFiles > filesScanned ||
     !diagnostics ||

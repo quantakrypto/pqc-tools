@@ -165,9 +165,14 @@ function summarizeScan(result: ScanResult): string {
   lines.push(`quantakrypto scan of ${result.root}`);
   lines.push(`Files scanned: ${result.filesScanned}`);
   lines.push(`Findings: ${result.findings.length}`);
-  lines.push(`Readiness score: ${inv.readinessScore}/100`);
+  lines.push(
+    result.coverage?.status === "empty"
+      ? "Readiness score unavailable (empty scan)"
+      : `Readiness score: ${inv.readinessScore}/100`,
+  );
   if (result.coverage) lines.push(describeCoverage(result.coverage));
-  if (result.analyzedFiles === 0) lines.push("No analyzable source files were scanned.");
+  if (result.analyzedFiles === 0 && result.coverage?.sourceEnabled !== false)
+    lines.push("No analyzable source files were scanned.");
   lines.push(`Harvest-now-decrypt-later exposure: ${inv.hndlCount} finding(s)`);
 
   const sev = SEVERITY_ORDER.filter((s) => (inv.bySeverity[s] ?? 0) > 0)

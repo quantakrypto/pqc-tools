@@ -4,10 +4,10 @@ Run `qscan . --format json --require-coverage` to gate a build on coverage. A no
 
 ## Reading the report
 
-`coverage` in JSON, SARIF run properties and readiness evidence counts scanned files, supported source files, skipped entries by reason, audit diagnostics and raw findings by detector confidence. The terminal, Action summary and MCP report use the same description. Counts precede baseline suppression and triage. Detector confidence describes each match. It does not estimate the probability that the project is safe.
+`coverage` in JSON, SARIF run properties and readiness evidence counts scanned files, supported source files, skipped entries by reason, audit diagnostics and raw findings by detector confidence. The terminal, Action summary and MCP report use the same description. JSON keeps the existing numeric inventory calculation for compatibility and also sets `inventory.readinessStatus` to `unknown` for empty scans or `partial` for incomplete scans. Check coverage before interpreting the numeric field. The Action leaves its score output blank on empty scans. Counts precede baseline suppression and triage. Detector confidence describes each match. It does not estimate the probability that the project is safe.
 
 - `empty` means that no files reached detection.
-- `partial` records read errors, size limits, generated or minified inputs, incomplete audit data or a source scan without supported source files.
+- `partial` records read errors, size limits, generated or minified inputs, incomplete audit data, all scopes disabled or a source scan without supported source files.
 - `complete` applies within the selected scope. Filters, ignored directories, symlinks and binary files are counted separately. Directory counts are entries, never estimates of the files beneath them. A supported source file does not establish coverage of every language in a mixed project. Inspect the source count alongside the status.
 
 ## Audit

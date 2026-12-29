@@ -4,6 +4,7 @@
  * is emitted with raw escape codes and is off by default.
  */
 import type { AlgorithmFamily, Finding, RuleMeta, ScanResult, Severity } from "./types.js";
+import { describeCoverage } from "./coverage.js";
 import { reportAssets } from "./inventory.js";
 import { VERSION } from "./version.js";
 import { SEVERITY_ORDER, sarifLevel } from "./severity.js";
@@ -333,7 +334,11 @@ export function toJson(
     ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
     inventory: {
       readinessScore: result.inventory.readinessScore,
-      ...(result.inventory.readinessScore === null ? { readinessStatus: "unknown" } : {}),
+      ...(result.inventory.readinessScore === null || result.coverage?.status === "empty"
+        ? { readinessStatus: "unknown" }
+        : result.coverage?.status === "partial"
+          ? { readinessStatus: "partial" }
+          : {}),
       hndlCount: result.inventory.hndlCount,
       bySeverity: result.inventory.bySeverity,
       byCategory: result.inventory.byCategory,
@@ -454,7 +459,9 @@ export function formatSummary(
 
   // Readiness score banner.
   lines.push(
-    `Readiness score: ${c(`${ANSI.bold}${scoreColor(inv.readinessScore)}`, `${inv.readinessScore}/100`)}`,
+    result.coverage?.status === "empty"
+      ? "Readiness score unavailable (empty scan)"
+      : `Readiness score: ${c(`${ANSI.bold}${scoreColor(inv.readinessScore)}`, `${inv.readinessScore}/100`)}`,
   );
   const analyzed =
     result.analyzedFiles !== undefined
@@ -467,7 +474,11 @@ export function formatSummary(
     )}`,
   );
   // Coverage honesty: a score over zero analyzable files is not a clean bill of health.
-  if (result.analyzedFiles === 0 && result.filesScanned > 0) {
+  if (
+    result.analyzedFiles === 0 &&
+    result.filesScanned > 0 &&
+    result.coverage?.sourceEnabled !== false
+  ) {
     lines.push(
       c(
         ANSI.yellow,
@@ -477,7 +488,8 @@ export function formatSummary(
   }
   // Coverage diagnostics: skipped files mean the finding count may be incomplete.
   const diag = result.diagnostics;
-  if (diag && (diag.unreadable > 0 || diag.skippedMinified > 0)) {
+  if (result.coverage) lines.push(describeCoverage(result.coverage));
+  else if (diag && (diag.unreadable > 0 || diag.skippedMinified > 0)) {
     lines.push(
       c(
         ANSI.yellow,
@@ -501,7 +513,14 @@ export function formatSummary(
   lines.push("");
 
   if (result.findings.length === 0) {
-    lines.push(c(ANSI.green, "No classical asymmetric cryptography detected. ✓"));
+    lines.push(
+      result.coverage && result.coverage.status !== "complete"
+        ? c(
+            ANSI.yellow,
+            "Coverage incomplete. Review the scan scope before relying on these results.",
+          )
+        : c(ANSI.green, "No classical asymmetric cryptography detected. ✓"),
+    );
     return lines.join("\n");
   }
 

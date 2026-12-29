@@ -11,6 +11,7 @@ import {
   buildReadinessReport,
   verifyReadinessReport,
   describeCoverage,
+  formatSummary,
 } from "../src/index.js";
 
 test("coverage counts skips once in serial, fallback and worker scans and binds them to evidence", async (t) => {
@@ -67,7 +68,10 @@ test("coverage counts skips once in serial, fallback and worker scans and binds 
 test("distinguishes empty, unsupported, missing, disabled source and intentionally filtered inputs", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "coverage-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  assert.equal((await scan({ root })).coverage?.status, "empty");
+  const empty = await scan({ root });
+  assert.equal(empty.coverage?.status, "empty");
+  assert.doesNotMatch(formatSummary(empty), /100\/100|✓/);
+  assert.equal((toJson(empty).inventory as { readinessStatus: string }).readinessStatus, "unknown");
   await writeFile(join(root, "settings.txt"), "foo");
   assert.equal((await scan({ root })).coverage?.status, "partial");
   assert.equal((await scan({ root, source: false })).coverage?.status, "complete");
