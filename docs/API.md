@@ -10,7 +10,7 @@ point is internal and may change in a patch. The machine-readable frozen surface
 
 ## @quantakrypto/core
 
-Public entry: `packages/core/src/index.ts` - 211 exported symbols.
+Public entry: `packages/core/src/index.ts` - 240 exported symbols.
 
 | Symbol | Kind | Summary |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `ANALYZABLE_SOURCE_EXTENSIONS` | const | Extensions the scanner can actually analyze for inline crypto usage today |
 | `AbortError` | class | Thrown when a scan is aborted via `ScanOptions.signal`. `name` is `"AbortError"` |
 | `AlgorithmFamily` | type | Classical asymmetric algorithm families that are not quantum-safe. |
+| `AssetChange` | interface |  |
 | `AssetExposure` | interface | Per-asset rollup for the repo summary. |
 | `BASELINE_VERSION` | const | Current on-disk baseline schema version. |
 | `Baseline` | interface | Versioned accepted fingerprints with optional occurrence counts. |
@@ -37,12 +38,16 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `Confidence` | type | How sure the detector is that the finding is a real use of the algorithm. |
 | `ConfigError` | class | Thrown when a known key has a malformed *value* (a usage error: exit 2). |
 | `ContextLevel` | type | How much source context a redacted request carries. |
+| `CryptoAgilityBinding` | interface |  |
 | `CryptoAgilityCbomSummary` | interface | A compact summary of the full CBOM, linking to it by serial number. |
 | `CryptoAgilityFamily` | interface | A single algorithm family in use, mirroring the CBOM's grouping. |
 | `CryptoAgilityManifest` | interface | The full crypto-agility manifest. |
 | `CryptoAgilityManifestOptions` | interface | Inputs the CLI/runtime supplies that are not derivable from the scan. |
+| `CryptoAgilityManifestV2` | type | Native crypto-agility v2 schema. |
 | `CryptoAgilityPolicy` | interface | The migration policy the project declares it is measured against. |
 | `CryptoAgilityPosture` | interface | The project's cryptographic posture, distilled from the scan inventory. |
+| `CryptoAgilityProfileV2` | type |  |
+| `CryptoAgilityV2Options` | interface |  |
 | `CryptoInventory` | interface |  |
 | `CryptoPolicy` | interface | An organization-supplied cryptography policy (from a JSON file). |
 | `CryptoPosture` | type | What a piece of cryptography means for a quantum adversary. |
@@ -54,10 +59,16 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `DEP_ADVISORY_RULE` | const | Generic catalog entry for the `dep-advisory` rule. The per-advisory specifics |
 | `DEP_VULNERABLE_RULE` | const | Catalog entry for the `dep-vulnerable` rule. Dependency findings are produced |
 | `DataClassification` | type | Data sensitivity classes, least → most sensitive. Vocabulary aligned with the |
+| `DependencyCryptoAsset` | interface |  |
+| `DependencyCryptoRecord` | interface |  |
 | `DependencyEcosystem` | type | Package ecosystems the dependency scanner understands. |
+| `DependencyInventory` | interface |  |
+| `DependencyOccurrence` | interface |  |
 | `Detector` | interface | A pluggable source detector. Detectors are pure and stateless. |
 | `DetectorInput` | interface |  |
 | `DetectorLanguage` | type | The programming language / surface a detector targets. `"any"` means the |
+| `DetectorPack` | interface |  |
+| `DetectorPackRule` | interface |  |
 | `DetectorRegistry` | class | An ordered, id-indexed collection of detectors. Registration order is |
 | `DetectorScope` | type | Which logical scope a detector belongs to. Drives the source/config scope |
 | `EvidenceFinding` | interface | Stable per-finding record for the evidence body (deterministic per commit). |
@@ -68,6 +79,7 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `Finding` | interface | A single detected concern. |
 | `FindingCategory` | type | What kind of cryptographic concern a finding represents. |
 | `FindingExposure` | interface | A finding's computed exposure, keyed by fingerprint for website ingest. |
+| `FindingOccurrence` | interface | Public comparison output never contains the source snippet or finding message. |
 | `FixProposal` | interface | An LLM-proposed fix before it enters the deterministic pipeline. |
 | `HNDL_FILENAME` | const | Canonical `hndl.yml` file name discovered at a scan root. |
 | `HNDL_MODEL_VERSION` | const | Version of the exposure model. Bump on any weight / formula change. |
@@ -129,9 +141,13 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `SarifLog` | interface | Minimal SARIF 2.1.0 log shape (kept permissive on purpose). |
 | `ScanAdvisoriesOptions` | interface | Options for {@link scanAdvisories}. |
 | `ScanChunk` | interface | One unit of work dispatched to a worker. |
+| `ScanComparison` | interface |  |
+| `ScanCoverage` | interface | Coverage of the selected scope before baseline or display filters. |
 | `ScanDiagnostics` | interface | Non-fatal things that happened during a scan that reduce coverage. Surfaced so |
 | `ScanOptions` | interface | Options controlling a scan. |
 | `ScanResult` | interface | The full result of a scan. |
+| `ScanScope` | interface | Selection and detector inputs needed to compare two qScan reports. |
+| `ScanSkips` | interface | Counts refer to entries encountered, never inferred contents of pruned directories. |
 | `SecurityTier` | type | Security tier for remediation guidance. |
 | `Severity` | type | How serious a finding is, ordered most → least severe. |
 | `SignEvidenceOptions` | interface | Options for {@link signReadinessReport}: a detached-signature and/or a timestamp signer. |
@@ -156,6 +172,8 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `baselineFromFindings` | function | Build a deterministic baseline without losing repeated occurrences. |
 | `buildContext` | function | Build the redacted context for `finding` at `level`. `fileContent` is the full |
 | `buildCryptoAgilityManifest` | function | Build a crypto-agility manifest from a scan result. Pure: every runtime input |
+| `buildCryptoAgilityManifestV2` | function | Convert exact qScan v1 bytes to a v2 document. No runtime observations, |
+| `buildDependencyInventory` | function | Inventory an npm package-lock v2/v3, CycloneDX JSON or array of plain |
 | `buildInventory` | function | Build the full inventory (counts + HNDL + score) from a set of findings. |
 | `buildPolicyMapping` | function | Map every finding to a policy verdict, with per-verdict counts. Deterministic: |
 | `buildReadinessReport` | function | Build the A.8.24 readiness report for a scan result. The attestation's |
@@ -167,22 +185,29 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `codemodFor` | function | The first codemod that applies to `finding`, or undefined. |
 | `codemodRegistry` | const | All registered codemods, in priority order. |
 | `compareFindings` | function | Stable comparator: by file, then line, then ruleId. Exported for reuse. |
+| `compareScans` | function | Compare two raw scan results or qScan JSON reports. Preserves multiplicity |
+| `compileDetectorPacks` | function | Compile additive packs, rejecting all catalog collisions before any file is scanned. |
 | `computeHndl` | function | Compute HNDL exposure for a set of findings against a declared data map. |
 | `configToggleCodemod` | const |  |
 | `defaultRegistry` | const | The default registry, preloaded with {@link builtinDetectors}. Used by |
 | `defaultStandardsProfile` | function | The default profile (NIST). Always defined. |
+| `describeCoverage` | function | Summarize coverage without paths or source text across CLI, MCP and CI. |
 | `detectFile` | function | Run all applicable detectors + the manifest scanner over a single file's |
 | `detectors` | const | The full set of built-in detectors exposed on the public API. Re-exported |
+| `encodeCryptoAgilityManifestV2` | function | Match the reference adapter's sorted compact JSON and final line feed. |
 | `evaluateMandates` | function | Evaluate findings against the selected mandates as of `now`. Unknown mandate |
+| `findingConfidenceCounts` | function | Counts reflect detector confidence labels, never a probability of safety. |
 | `findingFingerprint` | function | Identity key for a finding's exposure. Prefers a `finding.fingerprint` field |
 | `findingScope` | function | The scope a finding belongs to. Dependency findings (from the manifest |
 | `fingerprintFinding` | function | Source fingerprints survive line shifts, reformatting and v1 migration. |
 | `formatProfileGuidance` | function | Per-family migration targets tailored to a selected {@link StandardsProfile} |
+| `formatScanComparison` | function | Human-readable summary. The JSON result contains every occurrence. |
 | `formatSummary` | function | Render a human-readable summary of a scan result. Colour is off by default; |
 | `formatTierGuidance` | function | Per-family migration targets for a CNSA security tier — surfaces the otherwise |
 | `getMandate` | const |  |
 | `getStandardsProfile` | function | Look up a built-in profile by id, or `undefined` when unknown. |
 | `globMatch` | function | Match a POSIX path against a glob supporting `**` (any path segments incl. |
+| `inventoryFile` | function | Scan one file for cryptography worth recording. |
 | `isAnalyzableSource` | function | True when a path is in a source language the scanner can analyze for crypto. |
 | `isBinaryPath` | function | True if the file's extension marks it as binary / non-text. |
 | `isManifestFile` | function | True if a file path looks like a manifest we can parse for dependencies. |
@@ -197,7 +222,9 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `mergeCboms` | function | Merge CBOMs into one. Components with the same `bom-ref` (same algorithm + |
 | `moscaFactor` | function | M - the Mosca factor (0..1). `X` is the data's protection horizon |
 | `normalizeRepoUrl` | function | Normalize a declared repository reference to an https(s) URL, or null when it |
+| `parseBoundedJson` | function | Parse UTF-8 JSON without silently coalescing duplicate (including escaped) |
 | `parseCryptoPolicy` | function | Validate + normalize a parsed policy object (from an operator's JSON file). |
+| `parseDetectorPack` | function | Validate unknown JSON, projecting it onto a stable, structured-cloneable shape. |
 | `parseHndlMap` | function | Validate a parsed `hndl.yml` object into a typed {@link HndlMap}. Applies |
 | `remediateFindings` | function | Run each finding through patchSource → policy → verify, collecting the patches |
 | `remediationFor` | function | Look up the recommended post-quantum remediation for a classical algorithm. |
@@ -214,11 +241,13 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `signReadinessReport` | function | Fill a readiness report's attestation with a detached signature and/or RFC-3161 |
 | `standardsProfileIds` | function | All built-in profile ids, in a stable order (default first). |
 | `statefulHbsApplies` | function | True when stateful HBS (SP 800-208) is a reasonable alternative for a family. |
-| `toCbom` | function | Build a CycloneDX 1.6 CBOM from a scan result. One component per distinct |
+| `toCbom` | function | Build a CycloneDX 1.6 CBOM with stable component IDs and source-free evidence. |
 | `toJson` | function | Serialize a scan result as a plain JSON-friendly object. |
 | `toOpenVex` | function | Build an OpenVEX 0.2.0 document from a scan result. One statement per distinct |
 | `toSarif` | function | Serialize a scan result as SARIF 2.1.0. |
 | `validateCryptoAgilityManifest` | function | Validate an untrusted value against the crypto-agility manifest schema. |
+| `validateCryptoAgilityManifestV2` | function | Validate a generic v2 document locally, without trust or freshness claims. |
+| `verifyCryptoAgilityManifestV2` | function | Check freshness and reproduce the document from exact local source bytes. |
 | `verifyFix` | function | Run all detectors over `code`, selecting them by `filename` (extension) or |
 | `verifyReadinessReport` | function | Recompute the deterministic content hash over a readiness report's body and |
 | `vulnerabilityFactor` | function | V - crypto-vulnerability factor for a finding (0..1). |
@@ -228,7 +257,7 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 
 ## @quantakrypto/qscan
 
-Public entry: `packages/qscan/src/index.ts` - 60 exported symbols.
+Public entry: `packages/qscan/src/index.ts` - 61 exported symbols.
 
 | Symbol | Kind | Summary |
 | --- | --- | --- |
@@ -275,6 +304,7 @@ Public entry: `packages/qscan/src/index.ts` - 60 exported symbols.
 | `parseArgs` | function |  |
 | `parseRemediateArgs` | function | Parse qremediate argv. |
 | `readBaseline` | function | Read a baseline file from disk and return its accepted fingerprints as a set. |
+| `readScanSnapshot` | function |  |
 | `renderCbom` | function | Render a CycloneDX 1.6 CBOM (cryptographic bill of materials) for the scan, |
 | `renderHuman` | function | Render the human-readable banner. |
 | `renderJson` | function | Render the JSON report (pretty-printed, no trailing newline). |

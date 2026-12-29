@@ -21,214 +21,304 @@ var init_types = __esm({
   }
 });
 
-// ../core/dist/version.js
-var VERSION;
-var init_version = __esm({
-  "../core/dist/version.js"() {
-    "use strict";
-    VERSION = "0.13.0";
-  }
-});
-
-// ../core/dist/inventory-scan.js
-function isKeyPosition(content, end) {
-  const after = content.slice(end, end + 3);
-  return /^["']?\s*:(?!:)/.test(after);
+// ../core/dist/comments.js
+function commentStyleForFile(file) {
+  const lower = file.toLowerCase();
+  if (C_LIKE.some((e) => lower.endsWith(e)))
+    return "c";
+  if (HASH_LIKE.some((e) => lower.endsWith(e)))
+    return "hash";
+  return null;
 }
-function lineOf(content, index) {
-  let line = 1;
-  for (let i = 0; i < index && i < content.length; i++)
+function skipQuoted(content, i, n, rawBacktick) {
+  const quote = content[i];
+  if (quote === "'") {
+    const limit = Math.min(n, i + 1 + 12);
+    let j2 = i + 1;
+    while (j2 < limit) {
+      if (content[j2] === "\\") {
+        j2 += 2;
+        continue;
+      }
+      if (content[j2] === "'")
+        return j2 + 1;
+      j2++;
+    }
+    return i + 1;
+  }
+  const escapes = !(quote === "`" && rawBacktick);
+  let j = i + 1;
+  while (j < n) {
+    if (escapes && content[j] === "\\") {
+      j += 2;
+      continue;
+    }
+    if (content[j] === quote)
+      return j + 1;
+    j++;
+  }
+  return n;
+}
+function commentSpans(content, style, rawBacktick = false) {
+  const spans = [];
+  const n = content.length;
+  let i = 0;
+  while (i < n) {
+    const c = content[i];
+    if (c === '"' || c === "'" || c === "`") {
+      i = skipQuoted(content, i, n, rawBacktick);
+      continue;
+    }
+    if (style === "c" && c === "/" && content[i + 1] === "/") {
+      const start = i;
+      i += 2;
+      while (i < n && content[i] !== "\n")
+        i++;
+      spans.push([start, i]);
+      continue;
+    }
+    if (style === "c" && c === "/" && content[i + 1] === "*") {
+      const start = i;
+      i += 2;
+      while (i < n && !(content[i] === "*" && content[i + 1] === "/"))
+        i++;
+      i = Math.min(n, i + 2);
+      spans.push([start, i]);
+      continue;
+    }
+    if (style === "hash" && c === "#") {
+      const start = i;
+      i++;
+      while (i < n && content[i] !== "\n")
+        i++;
+      spans.push([start, i]);
+      continue;
+    }
+    i++;
+  }
+  return spans;
+}
+function pythonDocstringSpans(content) {
+  const spans = [];
+  const n = content.length;
+  let i = 0;
+  while (i < n) {
+    const c = content[i];
+    if (c === "#") {
+      i++;
+      while (i < n && content[i] !== "\n")
+        i++;
+      continue;
+    }
+    if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
+      const start = i;
+      i += 3;
+      while (i < n && !(content[i] === c && content[i + 1] === c && content[i + 2] === c))
+        i++;
+      i = Math.min(n, i + 3);
+      spans.push([start, i]);
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const q = c;
+      i++;
+      while (i < n) {
+        if (content[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (content[i] === q) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    i++;
+  }
+  return spans;
+}
+function offsetInSpans(spans, offset) {
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = lo + hi >>> 1;
+    const [s, e] = spans[mid];
+    if (offset < s)
+      hi = mid - 1;
+    else if (offset >= e)
+      lo = mid + 1;
+    else
+      return true;
+  }
+  return false;
+}
+function ignoredLines(content) {
+  const ignored = /* @__PURE__ */ new Set();
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.includes("qscan-ignore-next-line"))
+      ignored.add(i + 2);
+    else if (line.includes("qscan-ignore-line"))
+      ignored.add(i + 1);
+  }
+  return ignored;
+}
+function stripIgnoredFindings(findings, content) {
+  if (findings.length === 0 || !content.includes("qscan-ignore"))
+    return findings;
+  const ignored = ignoredLines(content);
+  if (ignored.size === 0)
+    return findings;
+  return findings.filter((f) => !ignored.has(f.location.line));
+}
+function stripCommentFindings(findings, content, file) {
+  if (findings.length === 0)
+    return findings;
+  const style = commentStyleForFile(file);
+  if (!style)
+    return findings;
+  const spans = commentSpans(content, style, /\.go$/i.test(file));
+  const docSpans = style === "hash" ? pythonDocstringSpans(content) : [];
+  if (spans.length === 0 && docSpans.length === 0)
+    return findings;
+  const lineStarts = [0];
+  for (let i = 0; i < content.length; i++) {
     if (content[i] === "\n")
-      line++;
-  return line;
-}
-function inventoryFile(file, content) {
-  const byAlgorithm = /* @__PURE__ */ new Map();
-  const claimed = [];
-  for (const p of PATTERNS) {
-    p.re.lastIndex = 0;
-    let m;
-    while ((m = p.re.exec(content)) !== null) {
-      const start = m.index;
-      const end = start + m[0].length;
-      if (claimed.some(([s, e]) => start < e && end > s))
-        continue;
-      if (isKeyPosition(content, end))
-        continue;
-      claimed.push([start, end]);
-      const entry = byAlgorithm.get(p.algorithm) ?? {
-        algorithm: p.algorithm,
-        kind: p.kind,
-        posture: p.posture,
-        count: 0,
-        locations: []
-      };
-      entry.count += 1;
-      if (entry.locations.length < MAX_LOCATIONS) {
-        entry.locations.push({ file, line: lineOf(content, start) });
-      }
-      byAlgorithm.set(p.algorithm, entry);
-    }
+      lineStarts.push(i + 1);
   }
-  return [...byAlgorithm.values()];
-}
-function mergeAssets(all) {
-  const merged = /* @__PURE__ */ new Map();
-  for (const list of all) {
-    for (const a of list) {
-      const at = merged.get(a.algorithm);
-      if (!at) {
-        merged.set(a.algorithm, { ...a, locations: [...a.locations] });
-        continue;
-      }
-      at.count += a.count;
-      for (const loc of a.locations) {
-        if (at.locations.length < MAX_LOCATIONS)
-          at.locations.push(loc);
-      }
+  return findings.filter((f) => {
+    const start = lineStarts[f.location.line - 1] ?? 0;
+    const offset = start + ((f.location.column ?? 1) - 1);
+    if (offsetInSpans(spans, offset))
+      return false;
+    if (docSpans.length > 0 && !f.ruleId.startsWith("pem-") && offsetInSpans(docSpans, offset)) {
+      return false;
     }
-  }
-  const rank = { "quantum-vulnerable": 0, "quantum-safe": 1, "not-quantum-relevant": 2 };
-  return [...merged.values()].sort((a, b) => rank[a.posture] - rank[b.posture] || b.count - a.count || a.algorithm.localeCompare(b.algorithm));
+    return true;
+  });
 }
-var MAX_LOCATIONS, PQC, SYMMETRIC, PATTERNS;
-var init_inventory_scan = __esm({
-  "../core/dist/inventory-scan.js"() {
+function stringSpans(content, style, rawBacktick = false) {
+  const spans = [];
+  const n = content.length;
+  let i = 0;
+  while (i < n) {
+    const c = content[i];
+    if (style === "c" && c === "/" && content[i + 1] === "/") {
+      i += 2;
+      while (i < n && content[i] !== "\n")
+        i++;
+      continue;
+    }
+    if (style === "c" && c === "/" && content[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(content[i] === "*" && content[i + 1] === "/"))
+        i++;
+      i = Math.min(n, i + 2);
+      continue;
+    }
+    if (style === "hash" && c === "#") {
+      i++;
+      while (i < n && content[i] !== "\n")
+        i++;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      const start = i;
+      const end = skipQuoted(content, i, n, rawBacktick);
+      if (c !== "'" || end > start + 1)
+        spans.push([start, end]);
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return spans;
+}
+function stripStringLiteralFindings(findings, content, file, ruleIds) {
+  if (findings.length === 0 || !findings.some((f) => ruleIds.has(f.ruleId)))
+    return findings;
+  const style = commentStyleForFile(file);
+  if (!style)
+    return findings;
+  const spans = stringSpans(content, style, /\.go$/i.test(file));
+  if (spans.length === 0)
+    return findings;
+  const lineStarts = [0];
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === "\n")
+      lineStarts.push(i + 1);
+  }
+  return findings.filter((f) => {
+    if (!ruleIds.has(f.ruleId))
+      return true;
+    const start = lineStarts[f.location.line - 1] ?? 0;
+    const offset = start + ((f.location.column ?? 1) - 1);
+    return !offsetInSpans(spans, offset);
+  });
+}
+function codePosition(file, content) {
+  const style = commentStyleForFile(file);
+  const raw = /\.go$/i.test(file);
+  let comments;
+  let strings;
+  return (offset) => {
+    if (!style)
+      return true;
+    comments ??= commentSpans(content, style, raw);
+    strings ??= stringSpans(content, style, raw);
+    return !offsetInSpans(comments, offset) && !offsetInSpans(strings, offset);
+  };
+}
+var C_LIKE, HASH_LIKE;
+var init_comments = __esm({
+  "../core/dist/comments.js"() {
     "use strict";
-    MAX_LOCATIONS = 5;
-    PQC = [
-      {
-        re: /\bML[-_]?KEM[-_]?(512|768|1024)\b/gi,
-        algorithm: "ML-KEM",
-        kind: "kem",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bML[-_]?DSA[-_]?(44|65|87)\b/gi,
-        algorithm: "ML-DSA",
-        kind: "signature",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bSLH[-_]?DSA[-_]?(?:SHA2|SHAKE)[-_]?\d+[fs]?\b/gi,
-        algorithm: "SLH-DSA",
-        kind: "signature",
-        posture: "quantum-safe"
-      },
-      // Hybrids: the deployed shape of PQC key agreement today, and the thing a
-      // reader most wants confirmed. Named separately from bare ML-KEM because the
-      // classical half is the point.
-      {
-        re: /\bX25519MLKEM768\b/gi,
-        algorithm: "X25519MLKEM768 (hybrid)",
-        kind: "key-agreement",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bX25519KEM768\b/gi,
-        algorithm: "X25519KEM768 (hybrid)",
-        kind: "key-agreement",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bX25519_?Kyber768\b/gi,
-        algorithm: "X25519Kyber768 (hybrid)",
-        kind: "key-agreement",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bSecP256r1MLKEM768\b/gi,
-        algorithm: "SecP256r1MLKEM768 (hybrid)",
-        kind: "key-agreement",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bSecP384r1MLKEM1024\b/gi,
-        algorithm: "SecP384r1MLKEM1024 (hybrid)",
-        kind: "key-agreement",
-        posture: "quantum-safe"
-      },
-      // Pre-standard CRYSTALS. Quantum-safe in the sense that matters here (not
-      // broken by Shor) but NOT FIPS, so it is named for what it is.
-      {
-        re: /\bKyber(?:512|768|1024)\b|\bpqc_kyber\b|\bcrystals[-_]kyber\b/gi,
-        algorithm: "Kyber (pre-standard)",
-        kind: "kem",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bDilithium[2-5]\b|\bcrystals[-_]dilithium\b/gi,
-        algorithm: "Dilithium (pre-standard)",
-        kind: "signature",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bSPHINCS\+?[-_]/gi,
-        algorithm: "SPHINCS+ (pre-standard)",
-        kind: "signature",
-        posture: "quantum-safe"
-      },
-      {
-        re: /\bFALCON[-_]?(512|1024)\b/gi,
-        algorithm: "FALCON",
-        kind: "signature",
-        posture: "quantum-safe"
-      }
+    C_LIKE = [
+      ".js",
+      ".jsx",
+      ".ts",
+      ".tsx",
+      ".mjs",
+      ".cjs",
+      ".vue",
+      ".svelte",
+      ".go",
+      ".java",
+      ".kt",
+      ".kts",
+      ".cs",
+      ".rs",
+      ".c",
+      ".h",
+      ".cc",
+      ".cpp",
+      ".cxx",
+      ".hpp",
+      ".hh",
+      // PHP and Scala also use C-style `//` + `/* */` comments (PHP additionally uses
+      // `#`, handled by the hash lexer running first would miss `//`; C-style covers both
+      // since PHP `//` is the common form and `#` lines are rare in modern PHP).
+      ".php",
+      ".php3",
+      ".php4",
+      ".php5",
+      ".phtml",
+      ".scala",
+      ".sc",
+      ".swift",
+      // Objective-C (.m/.mm) and Dart (.dart) both use C-style `//` + `/* */`.
+      ".m",
+      ".mm",
+      ".dart",
+      // Smart-contract languages (Solidity/Move/Cairo) also use C-style comments.
+      ".sol",
+      ".move",
+      ".cairo"
     ];
-    SYMMETRIC = [
-      {
-        re: /\bAES[-_]?256\b|\bAES256\b/gi,
-        algorithm: "AES-256",
-        kind: "symmetric",
-        posture: "not-quantum-relevant"
-      },
-      {
-        re: /\bAES[-_]?192\b/gi,
-        algorithm: "AES-192",
-        kind: "symmetric",
-        posture: "not-quantum-relevant"
-      },
-      {
-        re: /\bAES[-_]?128\b|\bAES128\b/gi,
-        algorithm: "AES-128",
-        kind: "symmetric",
-        posture: "not-quantum-relevant"
-      },
-      {
-        re: /\bChaCha20\b/gi,
-        algorithm: "ChaCha20",
-        kind: "symmetric",
-        posture: "not-quantum-relevant"
-      },
-      {
-        re: /\b3DES\b|\bTripleDES\b|\bDES[-_]?EDE3\b/gi,
-        algorithm: "3DES",
-        kind: "symmetric",
-        posture: "not-quantum-relevant"
-      },
-      { re: /\bRC4\b/gi, algorithm: "RC4", kind: "symmetric", posture: "not-quantum-relevant" },
-      {
-        re: /\bSHA[-_]?3[-_]?(224|256|384|512)\b/gi,
-        algorithm: "SHA-3",
-        kind: "hash",
-        posture: "not-quantum-relevant"
-      },
-      {
-        re: /\bSHA[-_]?(384|512)\b/gi,
-        algorithm: "SHA-2 (384/512)",
-        kind: "hash",
-        posture: "not-quantum-relevant"
-      },
-      { re: /\bSHA[-_]?256\b/gi, algorithm: "SHA-256", kind: "hash", posture: "not-quantum-relevant" },
-      {
-        re: /\bSHA[-_]?1\b|\bsha1\b/gi,
-        algorithm: "SHA-1",
-        kind: "hash",
-        posture: "not-quantum-relevant"
-      },
-      { re: /\bMD5\b/gi, algorithm: "MD5", kind: "hash", posture: "not-quantum-relevant" }
-    ];
-    PATTERNS = [...PQC, ...SYMMETRIC];
+    HASH_LIKE = [".py", ".pyi", ".pyw", ".rb", ".ex", ".exs"];
   }
 });
 
@@ -470,8 +560,8 @@ function enclosingObject(content, index, maxSpan = 4e3) {
     } else if (c === "{") {
       stack.push(i);
     } else if (c === "}") {
-      const open = stack.pop();
-      if (open !== void 0 && open === enclosingOpen) {
+      const open2 = stack.pop();
+      if (open2 !== void 0 && open2 === enclosingOpen) {
         return content.slice(enclosingOpen, i + 1);
       }
     }
@@ -601,1637 +691,6 @@ var init_cwe = __esm({
   }
 });
 
-// ../core/dist/dependencies.js
-function normalizeName(ecosystem, name) {
-  const n = name.trim();
-  if (ecosystem === "pypi")
-    return n.toLowerCase().replace(/[-_.]+/g, "-");
-  if (ecosystem === "npm" || ecosystem === "go")
-    return n;
-  return n.toLowerCase();
-}
-function multiFamilyRemediation(algorithms) {
-  let needsKem = false;
-  let needsSig = false;
-  let needsReview = false;
-  for (const a of algorithms) {
-    if (isConfidentialityFamily(a))
-      needsKem = true;
-    if (isSignatureFamily(a))
-      needsSig = true;
-    if (a === "unknown")
-      needsReview = true;
-  }
-  const parts = [];
-  if (needsKem)
-    parts.push("ML-KEM-768 (FIPS 203, hybrid X25519MLKEM768) for key exchange/encryption");
-  if (needsSig)
-    parts.push("ML-DSA-65 (FIPS 204) for signatures");
-  if (needsReview && parts.length === 0)
-    parts.push(remediationText("unknown"));
-  return parts.join("; ");
-}
-function manifestEcosystem(file) {
-  const base = (file.split("/").pop() ?? file).toLowerCase();
-  if (base === "package.json" || base === "package-lock.json" || base === "npm-shrinkwrap.json" || base === "yarn.lock" || base === "pnpm-lock.yaml") {
-    return "npm";
-  }
-  if (base === "requirements.txt" || /^requirements[\w.-]*\.txt$/.test(base))
-    return "pypi";
-  if (base === "pyproject.toml" || base === "pipfile")
-    return "pypi";
-  if (base === "cargo.toml")
-    return "cargo";
-  if (base === "go.mod")
-    return "go";
-  if (base === "pom.xml" || base === "build.gradle" || base === "build.gradle.kts")
-    return "maven";
-  if (base === "gemfile" || base.endsWith(".gemspec"))
-    return "rubygems";
-  if (base === "packages.config" || base === "directory.packages.props" || base.endsWith(".csproj"))
-    return "nuget";
-  if (base === "composer.json" || base === "composer.lock")
-    return "composer";
-  return null;
-}
-function isManifestFile(file) {
-  return manifestEcosystem(file) !== null;
-}
-function candidateNames(ecosystem, content) {
-  const names = [];
-  const lines = content.split("\n");
-  switch (ecosystem) {
-    case "pypi": {
-      for (const raw of lines) {
-        const line = raw.trim();
-        if (!line || line.startsWith("#") || line.startsWith("-"))
-          continue;
-        const lead = /^["']?([A-Za-z][A-Za-z0-9._-]+)/.exec(line);
-        if (lead)
-          names.push(lead[1]);
-        for (const m of line.matchAll(/["']([A-Za-z][A-Za-z0-9._-]+)/g))
-          names.push(m[1]);
-      }
-      break;
-    }
-    case "cargo": {
-      for (const raw of lines) {
-        const line = raw.trim();
-        if (!line || line.startsWith("#"))
-          continue;
-        const key = /^([A-Za-z0-9][A-Za-z0-9_-]+)\s*=/.exec(line);
-        if (key)
-          names.push(key[1]);
-        const table = /^\[[\w.-]*dependencies\.([A-Za-z0-9][A-Za-z0-9_-]+)\]/.exec(line);
-        if (table)
-          names.push(table[1]);
-      }
-      break;
-    }
-    case "go": {
-      for (const m of content.matchAll(/(?:^|\s)([a-z0-9][\w.\-/]+)\s+v\d/gm))
-        names.push(m[1]);
-      break;
-    }
-    case "maven": {
-      for (const m of content.matchAll(/<artifactId>\s*([\w.-]+)\s*<\/artifactId>/g)) {
-        names.push(m[1]);
-      }
-      for (const m of content.matchAll(/["']([\w.-]+):([\w.-]+):[\w.$-]+["']/g))
-        names.push(m[2]);
-      break;
-    }
-    case "rubygems": {
-      for (const m of content.matchAll(/\bgem\s+["']([\w.-]+)["']/g))
-        names.push(m[1]);
-      for (const m of content.matchAll(/add(?:_runtime|_development)?_dependency\s+["']([\w.-]+)["']/g)) {
-        names.push(m[1]);
-      }
-      break;
-    }
-    case "nuget": {
-      for (const m of content.matchAll(/<PackageReference\b[^>]*\bInclude\s*=\s*"([^"]+)"/gi)) {
-        names.push(m[1]);
-      }
-      for (const m of content.matchAll(/<package\b[^>]*\bid\s*=\s*"([^"]+)"/gi)) {
-        names.push(m[1]);
-      }
-      break;
-    }
-    case "composer": {
-      for (const m of content.matchAll(/["']([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)["']/gi)) {
-        names.push(m[1]);
-      }
-      break;
-    }
-    case "npm":
-      break;
-  }
-  return names;
-}
-function offsetOfName(content, name) {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  const m = new RegExp(`(?<![\\w./-])${escaped}(?![\\w-])`).exec(content);
-  return m ? m.index : 0;
-}
-function dependencyFinding(dep, file, content, index) {
-  const algorithm = dep.algorithms[0] ?? "unknown";
-  return makeFinding({
-    ruleId: "dep-vulnerable",
-    title: `Quantum-vulnerable dependency: ${dep.name}`,
-    category: "dependency",
-    severity: dep.severity,
-    confidence: "high",
-    algorithm,
-    // Confidentiality libs are HNDL-exposed; signature-only ones are not. An
-    // explicit `dep.hndl` wins (some packages list RSA/EC as a family but only
-    // ever sign — e.g. JWS/JWT libs — and signatures are not HNDL-exposed).
-    hndl: dep.hndl ?? dep.algorithms.some(isConfidentialityFamily),
-    cwe: CWE_BROKEN_CRYPTO,
-    message: `${dep.name} \u2014 ${dep.reason}`,
-    remediation: multiFamilyRemediation(dep.algorithms),
-    file,
-    content,
-    index
-  });
-}
-function offsetOfKey(content, name) {
-  const re = KEY_REGEX_BY_NAME.get(name);
-  if (!re)
-    return 0;
-  const m = re.exec(content);
-  return m ? m.index : 0;
-}
-function sortByTitle(findings) {
-  findings.sort((a, b) => a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
-  return findings;
-}
-function scanManifest(file, content) {
-  const ecosystem = manifestEcosystem(file);
-  if (!ecosystem)
-    return [];
-  const db = BY_ECOSYSTEM.get(ecosystem);
-  if (!db)
-    return [];
-  if (ecosystem === "npm") {
-    const base = (file.split("/").pop() ?? file).toLowerCase();
-    if (base === "yarn.lock" || base === "pnpm-lock.yaml") {
-      return scanNpmLockfile(content, file, db);
-    }
-    return scanNpmManifest(content, file, db);
-  }
-  const found = /* @__PURE__ */ new Map();
-  for (const raw of candidateNames(ecosystem, content)) {
-    const dep = db.get(normalizeName(ecosystem, raw));
-    if (dep)
-      found.set(dep.name, dep);
-  }
-  const findings = [];
-  for (const dep of found.values()) {
-    findings.push(dependencyFinding(dep, file, content, offsetOfName(content, dep.name)));
-  }
-  return sortByTitle(findings);
-}
-function npmAliasTarget(spec) {
-  if (!spec.startsWith("npm:"))
-    return null;
-  const rest = spec.slice(4);
-  const at = rest.lastIndexOf("@");
-  const name = at > 0 ? rest.slice(0, at) : rest;
-  return name || null;
-}
-function scanNpmManifest(content, file, db) {
-  let json;
-  try {
-    json = JSON.parse(content);
-  } catch {
-    return [];
-  }
-  if (json === null || typeof json !== "object")
-    return [];
-  const found = /* @__PURE__ */ new Set();
-  const obj = json;
-  const add = (name) => {
-    if (db.has(name))
-      found.add(name);
-  };
-  const walkDepTree = (deps, depth) => {
-    if (depth > NPM_TREE_MAX_DEPTH || deps === null || typeof deps !== "object")
-      return;
-    for (const [name, node] of Object.entries(deps)) {
-      add(name);
-      if (typeof node === "string") {
-        const aliased = npmAliasTarget(node);
-        if (aliased)
-          add(aliased);
-      } else if (node !== null && typeof node === "object") {
-        const rec = node;
-        if (typeof rec.version === "string") {
-          const aliased = npmAliasTarget(rec.version);
-          if (aliased)
-            add(aliased);
-        }
-        walkDepTree(rec.dependencies, depth + 1);
-      }
-    }
-  };
-  walkDepTree(obj.dependencies, 0);
-  walkDepTree(obj.devDependencies, 0);
-  walkDepTree(obj.peerDependencies, 0);
-  walkDepTree(obj.optionalDependencies, 0);
-  const packages = obj.packages;
-  if (packages !== null && typeof packages === "object") {
-    for (const [key, entry] of Object.entries(packages)) {
-      if (!key)
-        continue;
-      const marker = "node_modules/";
-      const idx = key.lastIndexOf(marker);
-      add(idx >= 0 ? key.slice(idx + marker.length) : key);
-      if (entry !== null && typeof entry === "object") {
-        const realName = entry.name;
-        if (typeof realName === "string")
-          add(realName);
-      }
-    }
-  }
-  const findings = [];
-  for (const name of found) {
-    const dep = db.get(name);
-    if (!dep)
-      continue;
-    findings.push(dependencyFinding(dep, file, content, offsetOfKey(content, name)));
-  }
-  return sortByTitle(findings);
-}
-function npmLockfileCandidates(content) {
-  const names = /* @__PURE__ */ new Set();
-  const at = /(?:^|[\s,"'/])((?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*)@/gm;
-  let m;
-  while ((m = at.exec(content)) !== null)
-    names.add(m[1].toLowerCase());
-  const slash = /(?:^|\s)\/((?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*)\/\d/gm;
-  while ((m = slash.exec(content)) !== null)
-    names.add(m[1].toLowerCase());
-  return [...names];
-}
-function scanNpmLockfile(content, file, db) {
-  const found = /* @__PURE__ */ new Map();
-  for (const name of npmLockfileCandidates(content)) {
-    const dep = db.get(name);
-    if (dep)
-      found.set(dep.name, dep);
-  }
-  const findings = [];
-  for (const dep of found.values()) {
-    findings.push(dependencyFinding(dep, file, content, offsetOfName(content, dep.name)));
-  }
-  return sortByTitle(findings);
-}
-var DEP_VULNERABLE_RULE, vulnerableDependencies, BY_ECOSYSTEM, KEY_REGEX_BY_NAME, NPM_TREE_MAX_DEPTH;
-var init_dependencies = __esm({
-  "../core/dist/dependencies.js"() {
-    "use strict";
-    init_detect_utils();
-    init_remediation();
-    init_cwe();
-    DEP_VULNERABLE_RULE = {
-      id: "dep-vulnerable",
-      title: "Quantum-vulnerable dependency",
-      category: "dependency",
-      // Representative default; each SARIF result carries its own per-package level.
-      severity: "high",
-      confidence: "high",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "A dependency implements classical public-key cryptography that is broken by quantum computers. Replace or upgrade it to a post-quantum alternative.",
-      remediation: "Move to a post-quantum alternative \u2014 ML-KEM-768 (FIPS 203) for key exchange/encryption and ML-DSA-65 (FIPS 204) for signatures, ideally via a hybrid.",
-      description: "Flags packages in a dependency manifest known to implement quantum-vulnerable public-key cryptography (RSA, ECDH/ECDSA, DH, EdDSA, \u2026)."
-    };
-    vulnerableDependencies = [
-      {
-        name: "node-forge",
-        ecosystem: "npm",
-        reason: "Pure-JS implementation of RSA, RSA-OAEP, and X.509 PKI.",
-        algorithms: ["RSA"],
-        severity: "high"
-      },
-      {
-        name: "elliptic",
-        ecosystem: "npm",
-        reason: "Elliptic-curve ECDSA/ECDH (secp256k1, p256, ed25519).",
-        algorithms: ["ECDSA", "ECDH", "EdDSA"],
-        severity: "high"
-      },
-      {
-        name: "jsrsasign",
-        ecosystem: "npm",
-        reason: "RSA/ECDSA/DSA signing, JWT, and X.509 in pure JS.",
-        algorithms: ["RSA", "ECDSA", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "node-rsa",
-        ecosystem: "npm",
-        reason: "Classical RSA encryption and signing.",
-        algorithms: ["RSA"],
-        severity: "high"
-      },
-      {
-        name: "ursa",
-        ecosystem: "npm",
-        reason: "OpenSSL-backed RSA encryption and signing bindings.",
-        algorithms: ["RSA"],
-        severity: "high"
-      },
-      {
-        name: "sshpk",
-        ecosystem: "npm",
-        reason: "Parses/handles SSH and PEM keys (RSA, ECDSA, Ed25519, DSA).",
-        algorithms: ["RSA", "ECDSA", "EdDSA", "DSA"],
-        severity: "medium"
-      },
-      {
-        name: "jsonwebtoken",
-        ecosystem: "npm",
-        reason: "JWTs commonly signed with RS256/ES256 (classical RSA/ECDSA).",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "high",
-        hndl: false
-      },
-      {
-        name: "jose",
-        ecosystem: "npm",
-        reason: "JWS/JWE with classical RSA-OAEP, RSA-PSS, ECDH-ES and ECDSA.",
-        algorithms: ["RSA", "ECDH", "ECDSA", "EdDSA"],
-        severity: "high"
-      },
-      {
-        name: "jws",
-        ecosystem: "npm",
-        reason: "JSON Web Signatures using classical RS/ES algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "high",
-        hndl: false
-      },
-      {
-        name: "eccrypto",
-        ecosystem: "npm",
-        reason: "ECIES (ECDH-based) encryption and ECDSA signatures.",
-        algorithms: ["ECIES", "ECDH", "ECDSA"],
-        severity: "high"
-      },
-      {
-        name: "secp256k1",
-        ecosystem: "npm",
-        reason: "secp256k1 ECDSA/ECDH bindings (blockchain keys).",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "high"
-      },
-      {
-        name: "tweetnacl",
-        ecosystem: "npm",
-        reason: "X25519 key exchange and Ed25519 signatures (modern but classical).",
-        algorithms: ["X25519", "EdDSA"],
-        severity: "low"
-      },
-      {
-        name: "ed25519",
-        ecosystem: "npm",
-        reason: "Ed25519 signatures (classical).",
-        algorithms: ["EdDSA"],
-        severity: "low"
-      },
-      {
-        name: "@noble/curves",
-        ecosystem: "npm",
-        reason: "Audited classical curves: ECDSA, ECDH, Ed25519, X25519, secp256k1.",
-        algorithms: ["ECDSA", "ECDH", "EdDSA", "X25519"],
-        severity: "medium"
-      },
-      {
-        name: "@noble/secp256k1",
-        ecosystem: "npm",
-        reason: "secp256k1 ECDSA/ECDH (classical).",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "@noble/ed25519",
-        ecosystem: "npm",
-        reason: "Ed25519 signatures and X25519 key exchange (classical).",
-        algorithms: ["EdDSA", "X25519"],
-        severity: "low"
-      },
-      {
-        name: "paseto",
-        ecosystem: "npm",
-        reason: "PASETO public tokens signed with classical Ed25519 (v2/v4) or RSA.",
-        algorithms: ["EdDSA", "RSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "bcrypto",
-        ecosystem: "npm",
-        reason: "Broad classical crypto suite: RSA, ECDSA, ECDH, Ed25519, DSA.",
-        algorithms: ["RSA", "ECDSA", "ECDH", "EdDSA", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "ecpair",
-        ecosystem: "npm",
-        reason: "secp256k1 ECDSA key pairs for Bitcoin.",
-        algorithms: ["ECDSA"],
-        severity: "medium"
-      },
-      {
-        name: "keypair",
-        ecosystem: "npm",
-        reason: "Pure-JS RSA key pair generation.",
-        algorithms: ["RSA"],
-        severity: "high"
-      },
-      {
-        name: "ethers",
-        ecosystem: "npm",
-        reason: "Ethereum library built on secp256k1 ECDSA signing and key derivation.",
-        algorithms: ["ECDSA"],
-        severity: "high"
-      },
-      {
-        name: "web3",
-        ecosystem: "npm",
-        reason: "Ethereum library using secp256k1 ECDSA for accounts and signing.",
-        algorithms: ["ECDSA"],
-        severity: "high"
-      },
-      {
-        name: "bitcoinjs-lib",
-        ecosystem: "npm",
-        reason: "Bitcoin library built on secp256k1 ECDSA/Schnorr keys and signatures.",
-        algorithms: ["ECDSA"],
-        severity: "high"
-      },
-      {
-        name: "ethereumjs-util",
-        ecosystem: "npm",
-        reason: "secp256k1 ECDSA utilities for Ethereum keys and signatures.",
-        algorithms: ["ECDSA"],
-        severity: "medium"
-      },
-      {
-        name: "openpgp",
-        ecosystem: "npm",
-        reason: "OpenPGP.js: RSA, ECDSA, ECDH, and EdDSA public-key crypto.",
-        algorithms: ["RSA", "ECDSA", "ECDH", "EdDSA"],
-        severity: "high"
-      },
-      {
-        name: "node-jose",
-        ecosystem: "npm",
-        reason: "JOSE (JWS/JWE/JWK) with classical RSA and EC algorithms.",
-        algorithms: ["RSA", "ECDSA", "ECDH"],
-        severity: "high"
-      },
-      {
-        name: "jwa",
-        ecosystem: "npm",
-        reason: "JSON Web Algorithms: RSA (RS/PS) and EC (ES) signatures.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "jwk-to-pem",
-        ecosystem: "npm",
-        reason: "Converts RSA/EC JWKs to PEM \u2014 classical public keys.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium"
-      },
-      {
-        name: "fast-jwt",
-        ecosystem: "npm",
-        reason: "JWT signing/verification with classical RS/PS/ES algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "ssh2",
-        ecosystem: "npm",
-        reason: "SSH client/server using classical RSA/ECDSA/Ed25519 host and user keys.",
-        algorithms: ["RSA", "ECDSA", "EdDSA"],
-        severity: "high"
-      },
-      {
-        name: "@peculiar/x509",
-        ecosystem: "npm",
-        reason: "X.509 certificate library over classical RSA/EC keys.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium"
-      },
-      {
-        name: "pkijs",
-        ecosystem: "npm",
-        reason: "PKI (X.509/CMS) built on classical RSA and EC public-key crypto.",
-        algorithms: ["RSA", "ECDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "http-signature",
-        ecosystem: "npm",
-        reason: "HTTP request signing with classical RSA/ECDSA keys.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "libsodium-wrappers",
-        ecosystem: "npm",
-        reason: "libsodium: Ed25519 signatures and X25519 key exchange (classical).",
-        algorithms: ["EdDSA", "X25519"],
-        severity: "medium"
-      },
-      {
-        name: "ecdsa-sig-formatter",
-        ecosystem: "npm",
-        reason: "Formats ECDSA signatures \u2014 a marker of classical EC signing.",
-        algorithms: ["ECDSA"],
-        severity: "low"
-      },
-      // --- PyPI (Python) ---
-      {
-        name: "pycryptodome",
-        ecosystem: "pypi",
-        reason: "RSA / ECC / DSA public-key crypto for Python.",
-        algorithms: ["RSA", "ECDSA", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "pycrypto",
-        ecosystem: "pypi",
-        reason: "Abandoned/unmaintained crypto library \u2014 classical RSA/DSA/ElGamal.",
-        algorithms: ["RSA", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "jwcrypto",
-        ecosystem: "pypi",
-        reason: "JWK / JWS / JWE with classical RS*/ES* and ECDH-ES key agreement.",
-        algorithms: ["RSA", "ECDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "authlib",
-        ecosystem: "pypi",
-        reason: "OAuth / OIDC / JOSE stack using classical RS*/ES* JWT signing.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "pycryptodomex",
-        ecosystem: "pypi",
-        reason: "RSA / ECC / DSA public-key crypto (the `Cryptodome` namespace).",
-        algorithms: ["RSA", "ECDSA", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "rsa",
-        ecosystem: "pypi",
-        reason: "Pure-Python RSA encryption and signing.",
-        algorithms: ["RSA"],
-        severity: "high"
-      },
-      {
-        name: "ecdsa",
-        ecosystem: "pypi",
-        reason: "Pure-Python ECDSA/ECDH over NIST + secp256k1 curves.",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "high"
-      },
-      {
-        name: "cryptography",
-        ecosystem: "pypi",
-        reason: "General crypto library exposing classical RSA/EC/DH/DSA (also symmetric/PQC).",
-        algorithms: ["RSA", "ECDH", "ECDSA", "DSA"],
-        severity: "medium"
-      },
-      {
-        name: "pyjwt",
-        ecosystem: "pypi",
-        reason: "JWT signing with classical RS*/ES* algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "python-jose",
-        ecosystem: "pypi",
-        reason: "JOSE/JWT with classical RSA/ECDSA algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium"
-      },
-      {
-        name: "paramiko",
-        ecosystem: "pypi",
-        reason: "SSH client/server with classical RSA/ECDSA/Ed25519/DSA host + user keys.",
-        algorithms: ["RSA", "ECDSA", "EdDSA", "DSA"],
-        severity: "medium"
-      },
-      {
-        name: "pyopenssl",
-        ecosystem: "pypi",
-        reason: "OpenSSL bindings for classical RSA/EC X.509 + TLS.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium"
-      },
-      {
-        name: "pynacl",
-        ecosystem: "pypi",
-        reason: "libsodium bindings \u2014 X25519 key agreement and Ed25519 signatures (modern but classical).",
-        algorithms: ["X25519", "EdDSA"],
-        severity: "low"
-      },
-      {
-        name: "tink",
-        ecosystem: "pypi",
-        reason: "Google Tink (Python) \u2014 classical RSA/ECDSA/Ed25519 signatures and ECIES hybrid encryption.",
-        algorithms: ["RSA", "ECDSA", "EdDSA", "ECIES"],
-        severity: "high"
-      },
-      // --- crates.io (Rust) ---
-      {
-        name: "rsa",
-        ecosystem: "cargo",
-        reason: "Pure-Rust RSA encryption and signing.",
-        algorithms: ["RSA"],
-        severity: "high"
-      },
-      {
-        name: "ring",
-        ecosystem: "cargo",
-        reason: "RSA / ECDSA / Ed25519 / ECDH primitives.",
-        algorithms: ["RSA", "ECDSA", "EdDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "openssl",
-        ecosystem: "cargo",
-        reason: "OpenSSL bindings for classical RSA/EC crypto.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium"
-      },
-      {
-        name: "p256",
-        ecosystem: "cargo",
-        reason: "NIST P-256 ECDSA signatures and ECDH key agreement.",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "high"
-      },
-      {
-        name: "p384",
-        ecosystem: "cargo",
-        reason: "NIST P-384 ECDSA signatures and ECDH key agreement.",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "high"
-      },
-      {
-        name: "k256",
-        ecosystem: "cargo",
-        reason: "secp256k1 ECDSA signatures and ECDH key agreement.",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "high"
-      },
-      {
-        name: "secp256k1",
-        ecosystem: "cargo",
-        reason: "libsecp256k1 bindings (blockchain) \u2014 classical ECDSA + ECDH.",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "high"
-      },
-      {
-        name: "ed25519-dalek",
-        ecosystem: "cargo",
-        reason: "Ed25519 signatures (modern but classical).",
-        algorithms: ["EdDSA"],
-        severity: "low"
-      },
-      {
-        name: "x25519-dalek",
-        ecosystem: "cargo",
-        reason: "X25519 key agreement (modern but classical).",
-        algorithms: ["X25519"],
-        severity: "low"
-      },
-      // --- Go modules ---
-      {
-        name: "golang.org/x/crypto",
-        ecosystem: "go",
-        reason: "SSH, OpenPGP, and classical curve helpers on top of the Go stdlib.",
-        algorithms: ["RSA", "ECDSA", "EdDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "github.com/golang-jwt/jwt/v5",
-        ecosystem: "go",
-        reason: "golang-jwt \u2014 classical RS*/PS*/ES* JWT algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "github.com/golang-jwt/jwt/v4",
-        ecosystem: "go",
-        reason: "golang-jwt (v4) \u2014 classical RS*/PS*/ES* JWT algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "github.com/go-jose/go-jose/v4",
-        ecosystem: "go",
-        reason: "go-jose \u2014 classical JOSE (RSA/ECDSA signatures, ECDH-ES key agreement).",
-        algorithms: ["RSA", "ECDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "github.com/cloudflare/circl",
-        ecosystem: "go",
-        reason: "Cloudflare CIRCL \u2014 classical ECDH/EdDSA curves (X25519, X448, Ed25519, P-256); also ships PQC (ML-KEM/ML-DSA + hybrids), so migrate the classical *usage*, not the package.",
-        algorithms: ["ECDH", "EdDSA"],
-        severity: "medium"
-      },
-      {
-        name: "github.com/decred/dcrd/dcrec/secp256k1/v4",
-        ecosystem: "go",
-        reason: "decred secp256k1 \u2014 classical ECDSA/ECDH on the secp256k1 curve (blockchain keys).",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "github.com/tink-crypto/tink-go/v2",
-        ecosystem: "go",
-        reason: "Google Tink (Go) \u2014 classical RSA/ECDSA/Ed25519 signatures and ECIES hybrid encryption.",
-        algorithms: ["RSA", "ECDSA", "EdDSA", "ECIES"],
-        severity: "high"
-      },
-      {
-        name: "github.com/google/tink/go",
-        ecosystem: "go",
-        reason: "Google Tink (legacy Go module) \u2014 classical RSA/ECDSA/Ed25519 and ECIES hybrid.",
-        algorithms: ["RSA", "ECDSA", "EdDSA", "ECIES"],
-        severity: "high"
-      },
-      // --- Maven (Java) ---
-      {
-        name: "bcprov-jdk18on",
-        ecosystem: "maven",
-        reason: "BouncyCastle provider \u2014 full classical RSA/ECDSA/ECDH/DSA suite.",
-        algorithms: ["RSA", "ECDSA", "ECDH", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "bcprov-jdk15on",
-        ecosystem: "maven",
-        reason: "BouncyCastle provider (JDK 1.5+) \u2014 classical RSA/ECDSA/ECDH/DSA.",
-        algorithms: ["RSA", "ECDSA", "ECDH", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "bcpkix-jdk18on",
-        ecosystem: "maven",
-        reason: "BouncyCastle PKIX \u2014 classical X.509 / CMS with RSA/ECDSA.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium"
-      },
-      {
-        name: "java-jwt",
-        ecosystem: "maven",
-        reason: "Auth0 JWT with classical RS*/ES* algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "nimbus-jose-jwt",
-        ecosystem: "maven",
-        reason: "Nimbus JOSE+JWT \u2014 classical RS*/PS*/ES* JWS and RSA/ECDH-ES JWE.",
-        algorithms: ["RSA", "ECDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "jjwt-api",
-        ecosystem: "maven",
-        reason: "JJWT (io.jsonwebtoken) \u2014 classical RS*/ES* JWT signing.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "tink",
-        ecosystem: "maven",
-        reason: "Google Tink (com.google.crypto.tink) \u2014 classical RSA/ECDSA/Ed25519 signatures and ECIES hybrid encryption.",
-        algorithms: ["RSA", "ECDSA", "EdDSA", "ECIES"],
-        severity: "high"
-      },
-      // --- RubyGems ---
-      {
-        name: "jwt",
-        ecosystem: "rubygems",
-        reason: "Ruby JWT with classical RS*/ES* algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "net-ssh",
-        ecosystem: "rubygems",
-        reason: "Ruby SSH client \u2014 classical host/user keys (RSA/ECDSA/Ed25519) and ECDH/DH key exchange.",
-        algorithms: ["RSA", "ECDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "rbnacl",
-        ecosystem: "rubygems",
-        reason: "libsodium bindings \u2014 X25519 key agreement and Ed25519 signatures.",
-        algorithms: ["X25519", "EdDSA"],
-        severity: "low"
-      },
-      {
-        name: "ed25519",
-        ecosystem: "rubygems",
-        reason: "Ed25519 signatures (modern but classical).",
-        algorithms: ["EdDSA"],
-        severity: "low"
-      },
-      // --- NuGet (.NET) ---
-      {
-        name: "BouncyCastle.Cryptography",
-        ecosystem: "nuget",
-        reason: "BouncyCastle for .NET \u2014 full classical RSA/ECDSA/ECDH/DSA suite.",
-        algorithms: ["RSA", "ECDSA", "ECDH", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "Portable.BouncyCastle",
-        ecosystem: "nuget",
-        reason: "Portable BouncyCastle for .NET \u2014 classical RSA/ECDSA/ECDH/DSA.",
-        algorithms: ["RSA", "ECDSA", "ECDH", "DSA"],
-        severity: "high"
-      },
-      {
-        name: "System.IdentityModel.Tokens.Jwt",
-        ecosystem: "nuget",
-        reason: "Microsoft JWT handler \u2014 classical RS*/ES* (RSA/ECDSA) signatures.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "Microsoft.IdentityModel.Tokens",
-        ecosystem: "nuget",
-        reason: "Microsoft IdentityModel token crypto \u2014 classical RSA/ECDSA keys.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      // --- Composer (PHP) ---
-      {
-        name: "phpseclib/phpseclib",
-        ecosystem: "composer",
-        reason: "Pure-PHP RSA / DSA / ECDSA / Diffie-Hellman public-key crypto and X.509.",
-        algorithms: ["RSA", "DSA", "ECDSA", "DH"],
-        severity: "high"
-      },
-      {
-        name: "paragonie/sodium_compat",
-        ecosystem: "composer",
-        reason: "Pure-PHP libsodium polyfill: X25519 key agreement and Ed25519 signatures.",
-        algorithms: ["X25519", "EdDSA"],
-        severity: "low"
-      },
-      {
-        name: "paragonie/halite",
-        ecosystem: "composer",
-        reason: "libsodium wrapper: X25519 key agreement and Ed25519 signatures.",
-        algorithms: ["X25519", "EdDSA"],
-        severity: "low"
-      },
-      {
-        name: "paragonie/paseto",
-        ecosystem: "composer",
-        reason: "PASETO public tokens signed with classical Ed25519 (v2/v4) or RSA.",
-        algorithms: ["EdDSA", "RSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "firebase/php-jwt",
-        ecosystem: "composer",
-        reason: "PHP JWT signing/verification with classical RS*/ES* algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "lcobucci/jwt",
-        ecosystem: "composer",
-        reason: "PHP JWT with classical RSA/ECDSA signature algorithms.",
-        algorithms: ["RSA", "ECDSA"],
-        severity: "medium",
-        hndl: false
-      },
-      {
-        name: "web-token/jwt-framework",
-        ecosystem: "composer",
-        reason: "JOSE (JWS/JWE) framework: classical RSA/ECDSA signatures and ECDH-ES key agreement.",
-        algorithms: ["RSA", "ECDSA", "ECDH"],
-        severity: "medium"
-      },
-      {
-        name: "mdanter/ecc",
-        ecosystem: "composer",
-        reason: "Pure-PHP elliptic-curve ECDSA signatures and ECDH key agreement.",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "high"
-      },
-      {
-        name: "simplito/elliptic-php",
-        ecosystem: "composer",
-        reason: "secp256k1 / NIST-curve ECDSA and ECDH in pure PHP (blockchain keys).",
-        algorithms: ["ECDSA", "ECDH"],
-        severity: "high"
-      }
-    ];
-    BY_ECOSYSTEM = (() => {
-      const m = /* @__PURE__ */ new Map();
-      for (const d of vulnerableDependencies) {
-        let em = m.get(d.ecosystem);
-        if (!em) {
-          em = /* @__PURE__ */ new Map();
-          m.set(d.ecosystem, em);
-        }
-        em.set(normalizeName(d.ecosystem, d.name), d);
-      }
-      return m;
-    })();
-    KEY_REGEX_BY_NAME = new Map(vulnerableDependencies.filter((d) => d.ecosystem === "npm").map((d) => {
-      const escaped = d.name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-      return [d.name, new RegExp(`"${escaped}"\\s*:`)];
-    }));
-    NPM_TREE_MAX_DEPTH = 64;
-  }
-});
-
-// ../core/dist/walk.js
-import { readdir, stat } from "node:fs/promises";
-import * as path from "node:path";
-function toPosix(p) {
-  return p.split(path.sep).join("/");
-}
-function hasGlobMeta(pattern) {
-  return /[*?[]/.test(pattern);
-}
-function globToRegExp(glob) {
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") {
-        i++;
-        if (glob[i + 1] === "/") {
-          i++;
-          re += "(?:.*/)?";
-        } else {
-          re += ".*";
-        }
-      } else {
-        re += "[^/]*";
-      }
-    } else if (c === "?") {
-      re += "[^/]";
-    } else if (c === "[") {
-      const end = glob.indexOf("]", i + 1);
-      if (end === -1) {
-        re += "\\[";
-      } else {
-        re += glob.slice(i, end + 1);
-        i = end;
-      }
-    } else if ("\\^$.|+(){}".includes(c)) {
-      re += "\\" + c;
-    } else {
-      re += c;
-    }
-  }
-  return new RegExp(`^${re}$`);
-}
-function globRegExp(pattern) {
-  let re = GLOB_CACHE.get(pattern);
-  if (!re) {
-    re = globToRegExp(pattern);
-    GLOB_CACHE.set(pattern, re);
-  }
-  return re;
-}
-function matchesAny(rel, patterns) {
-  for (const pattern of patterns) {
-    if (!pattern)
-      continue;
-    const p = toPosix(pattern).replace(/\/+$/, "");
-    if (hasGlobMeta(p)) {
-      if (globRegExp(p).test(rel))
-        return true;
-      continue;
-    }
-    if (rel.includes(p))
-      return true;
-    if (rel === p || rel.startsWith(`${p}/`))
-      return true;
-  }
-  return false;
-}
-function isExcluded(rel, exclude) {
-  return matchesAny(rel, exclude);
-}
-function isIncluded(rel, include) {
-  if (include.length === 0)
-    return true;
-  return matchesAny(rel, include);
-}
-function isBinaryPath(rel) {
-  const lower = rel.toLowerCase();
-  if (lower.endsWith(".min.js"))
-    return true;
-  const ext2 = path.posix.extname(lower);
-  return BINARY_EXTENSIONS.has(ext2);
-}
-function isKeystorePath(rel) {
-  const lower = rel.toLowerCase();
-  for (const ext2 of KEYSTORE_EXTENSIONS)
-    if (lower.endsWith(ext2))
-      return true;
-  return false;
-}
-function isGeneratedPath(rel) {
-  return GENERATED_PATH_RE.test(rel.toLowerCase());
-}
-function looksMinified(content) {
-  const sample = content.length > 65536 ? content.slice(0, 65536) : content;
-  if (sample.length === 0)
-    return false;
-  let maxLine = 0;
-  let cur = 0;
-  let lines = 1;
-  for (let i = 0; i < sample.length; i++) {
-    if (sample.charCodeAt(i) === 10) {
-      if (cur > maxLine)
-        maxLine = cur;
-      cur = 0;
-      lines++;
-    } else {
-      cur++;
-    }
-  }
-  if (cur > maxLine)
-    maxLine = cur;
-  if (maxLine > 5e4)
-    return true;
-  const avgLine = sample.length / lines;
-  return avgLine > 1e3;
-}
-async function* walkFilesSized(root, options = {}, onUnreadable) {
-  const ctx = {
-    include: options.include ?? [],
-    exclude: options.exclude ?? [],
-    maxFileSize: options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE,
-    ignores: options.noDefaultIgnores ? [] : DEFAULT_IGNORES,
-    scanMinified: options.scanMinified === true
-  };
-  const rootStat = await stat(root);
-  if (rootStat.isFile()) {
-    const name = toPosix(path.basename(root));
-    if ((!options.files || options.files.some((file) => toPosix(file) === name)) && eligiblePath(name, ctx) && passesSizeLimit(name, rootStat.size, ctx.maxFileSize)) {
-      yield { rel: name, size: rootStat.size };
-    }
-    return;
-  }
-  if (options.files) {
-    for (const rel of [...new Set(options.files.map(toPosix))].sort()) {
-      if (!eligiblePath(rel, ctx))
-        continue;
-      const file = await sizeFile(path.join(root, rel), rel, ctx.maxFileSize, onUnreadable);
-      if (file)
-        yield file;
-    }
-    return;
-  }
-  yield* walkDir(root, "", ctx);
-}
-function eligiblePath(rel, ctx) {
-  if (isExcluded(rel, ctx.exclude) || !isIncluded(rel, ctx.include))
-    return false;
-  if (isManifestFile(rel))
-    return true;
-  if (isGeneratedPath(rel))
-    return ctx.scanMinified;
-  return !isBinaryPath(rel);
-}
-async function sizeFile(abs, rel, maxFileSize, onUnreadable) {
-  try {
-    const { size } = await stat(abs);
-    if (passesSizeLimit(rel, size, maxFileSize))
-      return { rel, size };
-  } catch {
-    onUnreadable?.();
-  }
-  return void 0;
-}
-function passesSizeLimit(rel, size, maxFileSize) {
-  if (isManifestFile(rel))
-    return size <= MANIFEST_MAX_BYTES;
-  return size <= maxFileSize;
-}
-async function* walkDir(absDir, relDir, ctx) {
-  let entries;
-  try {
-    entries = await readdir(absDir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-  for (const entry of entries) {
-    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
-    const abs = path.join(absDir, entry.name);
-    if (entry.isSymbolicLink()) {
-      continue;
-    }
-    if (entry.isDirectory()) {
-      if (ctx.ignores.includes(entry.name))
-        continue;
-      if (isExcluded(rel, ctx.exclude))
-        continue;
-      yield* walkDir(abs, rel, ctx);
-      continue;
-    }
-    if (!entry.isFile() || !eligiblePath(rel, ctx))
-      continue;
-    const file = await sizeFile(abs, rel, ctx.maxFileSize);
-    if (file)
-      yield file;
-  }
-}
-var DEFAULT_IGNORES, DEFAULT_MAX_FILE_SIZE, BINARY_EXTENSIONS, GLOB_CACHE, KEYSTORE_EXTENSIONS, GENERATED_PATH_RE, MANIFEST_MAX_BYTES;
-var init_walk = __esm({
-  "../core/dist/walk.js"() {
-    "use strict";
-    init_dependencies();
-    DEFAULT_IGNORES = [
-      "node_modules",
-      ".git",
-      "dist",
-      "build",
-      ".next",
-      "out",
-      "coverage",
-      "vendor",
-      ".turbo",
-      ".cache"
-    ];
-    DEFAULT_MAX_FILE_SIZE = 2 * 1024 * 1024;
-    BINARY_EXTENSIONS = /* @__PURE__ */ new Set([
-      // images
-      ".png",
-      ".jpg",
-      ".jpeg",
-      ".gif",
-      ".webp",
-      ".bmp",
-      ".ico",
-      ".tiff",
-      ".avif",
-      // fonts
-      ".woff",
-      ".woff2",
-      ".ttf",
-      ".otf",
-      ".eot",
-      // archives / compressed
-      ".zip",
-      ".gz",
-      ".tgz",
-      ".bz2",
-      ".xz",
-      ".7z",
-      ".rar",
-      ".tar",
-      // media
-      ".mp3",
-      ".mp4",
-      ".mov",
-      ".avi",
-      ".mkv",
-      ".wav",
-      ".flac",
-      ".ogg",
-      ".webm",
-      // documents / binaries
-      ".pdf",
-      ".doc",
-      ".docx",
-      ".xls",
-      ".xlsx",
-      ".ppt",
-      ".pptx",
-      ".exe",
-      ".dll",
-      ".so",
-      ".dylib",
-      ".bin",
-      ".o",
-      ".a",
-      ".class",
-      ".wasm",
-      // data blobs / db
-      ".db",
-      ".sqlite",
-      ".sqlite3",
-      ".dat",
-      ".pack",
-      ".idx",
-      // misc
-      ".lock",
-      ".map",
-      ".min.js",
-      ".node"
-    ]);
-    GLOB_CACHE = /* @__PURE__ */ new Map();
-    KEYSTORE_EXTENSIONS = /* @__PURE__ */ new Set([
-      ".jks",
-      ".keystore",
-      ".jceks",
-      ".bks",
-      ".p12",
-      ".pfx",
-      // Binary OpenPGP keyrings / messages (armored .asc is text; handled elsewhere).
-      ".gpg",
-      ".pgp",
-      ".kbx"
-    ]);
-    GENERATED_PATH_RE = /(?:\.min\.[mc]?js|[.-]min\.[mc]?js|\.bundle\.[mc]?js|\.chunk\.[mc]?js|\.generated\.[jt]sx?|_pb\.js|\.pb\.go)$/i;
-    MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
-  }
-});
-
-// ../core/dist/comments.js
-function commentStyleForFile(file) {
-  const lower = file.toLowerCase();
-  if (C_LIKE.some((e) => lower.endsWith(e)))
-    return "c";
-  if (HASH_LIKE.some((e) => lower.endsWith(e)))
-    return "hash";
-  return null;
-}
-function skipQuoted(content, i, n, rawBacktick) {
-  const quote = content[i];
-  if (quote === "'") {
-    const limit = Math.min(n, i + 1 + 12);
-    let j2 = i + 1;
-    while (j2 < limit) {
-      if (content[j2] === "\\") {
-        j2 += 2;
-        continue;
-      }
-      if (content[j2] === "'")
-        return j2 + 1;
-      j2++;
-    }
-    return i + 1;
-  }
-  const escapes = !(quote === "`" && rawBacktick);
-  let j = i + 1;
-  while (j < n) {
-    if (escapes && content[j] === "\\") {
-      j += 2;
-      continue;
-    }
-    if (content[j] === quote)
-      return j + 1;
-    j++;
-  }
-  return n;
-}
-function commentSpans(content, style, rawBacktick = false) {
-  const spans = [];
-  const n = content.length;
-  let i = 0;
-  while (i < n) {
-    const c = content[i];
-    if (c === '"' || c === "'" || c === "`") {
-      i = skipQuoted(content, i, n, rawBacktick);
-      continue;
-    }
-    if (style === "c" && c === "/" && content[i + 1] === "/") {
-      const start = i;
-      i += 2;
-      while (i < n && content[i] !== "\n")
-        i++;
-      spans.push([start, i]);
-      continue;
-    }
-    if (style === "c" && c === "/" && content[i + 1] === "*") {
-      const start = i;
-      i += 2;
-      while (i < n && !(content[i] === "*" && content[i + 1] === "/"))
-        i++;
-      i = Math.min(n, i + 2);
-      spans.push([start, i]);
-      continue;
-    }
-    if (style === "hash" && c === "#") {
-      const start = i;
-      i++;
-      while (i < n && content[i] !== "\n")
-        i++;
-      spans.push([start, i]);
-      continue;
-    }
-    i++;
-  }
-  return spans;
-}
-function pythonDocstringSpans(content) {
-  const spans = [];
-  const n = content.length;
-  let i = 0;
-  while (i < n) {
-    const c = content[i];
-    if (c === "#") {
-      i++;
-      while (i < n && content[i] !== "\n")
-        i++;
-      continue;
-    }
-    if ((c === '"' || c === "'") && content[i + 1] === c && content[i + 2] === c) {
-      const start = i;
-      i += 3;
-      while (i < n && !(content[i] === c && content[i + 1] === c && content[i + 2] === c))
-        i++;
-      i = Math.min(n, i + 3);
-      spans.push([start, i]);
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      const q = c;
-      i++;
-      while (i < n) {
-        if (content[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (content[i] === q) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    i++;
-  }
-  return spans;
-}
-function offsetInSpans(spans, offset) {
-  let lo = 0;
-  let hi = spans.length - 1;
-  while (lo <= hi) {
-    const mid = lo + hi >>> 1;
-    const [s, e] = spans[mid];
-    if (offset < s)
-      hi = mid - 1;
-    else if (offset >= e)
-      lo = mid + 1;
-    else
-      return true;
-  }
-  return false;
-}
-function ignoredLines(content) {
-  const ignored = /* @__PURE__ */ new Set();
-  const lines = content.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.includes("qscan-ignore-next-line"))
-      ignored.add(i + 2);
-    else if (line.includes("qscan-ignore-line"))
-      ignored.add(i + 1);
-  }
-  return ignored;
-}
-function stripIgnoredFindings(findings, content) {
-  if (findings.length === 0 || !content.includes("qscan-ignore"))
-    return findings;
-  const ignored = ignoredLines(content);
-  if (ignored.size === 0)
-    return findings;
-  return findings.filter((f) => !ignored.has(f.location.line));
-}
-function stripCommentFindings(findings, content, file) {
-  if (findings.length === 0)
-    return findings;
-  const style = commentStyleForFile(file);
-  if (!style)
-    return findings;
-  const spans = commentSpans(content, style, /\.go$/i.test(file));
-  const docSpans = style === "hash" ? pythonDocstringSpans(content) : [];
-  if (spans.length === 0 && docSpans.length === 0)
-    return findings;
-  const lineStarts = [0];
-  for (let i = 0; i < content.length; i++) {
-    if (content[i] === "\n")
-      lineStarts.push(i + 1);
-  }
-  return findings.filter((f) => {
-    const start = lineStarts[f.location.line - 1] ?? 0;
-    const offset = start + ((f.location.column ?? 1) - 1);
-    if (offsetInSpans(spans, offset))
-      return false;
-    if (docSpans.length > 0 && !f.ruleId.startsWith("pem-") && offsetInSpans(docSpans, offset)) {
-      return false;
-    }
-    return true;
-  });
-}
-function stringSpans(content, style, rawBacktick = false) {
-  const spans = [];
-  const n = content.length;
-  let i = 0;
-  while (i < n) {
-    const c = content[i];
-    if (style === "c" && c === "/" && content[i + 1] === "/") {
-      i += 2;
-      while (i < n && content[i] !== "\n")
-        i++;
-      continue;
-    }
-    if (style === "c" && c === "/" && content[i + 1] === "*") {
-      i += 2;
-      while (i < n && !(content[i] === "*" && content[i + 1] === "/"))
-        i++;
-      i = Math.min(n, i + 2);
-      continue;
-    }
-    if (style === "hash" && c === "#") {
-      i++;
-      while (i < n && content[i] !== "\n")
-        i++;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === "`") {
-      const start = i;
-      const end = skipQuoted(content, i, n, rawBacktick);
-      if (c !== "'" || end > start + 1)
-        spans.push([start, end]);
-      i = end;
-      continue;
-    }
-    i++;
-  }
-  return spans;
-}
-function stripStringLiteralFindings(findings, content, file, ruleIds) {
-  if (findings.length === 0 || !findings.some((f) => ruleIds.has(f.ruleId)))
-    return findings;
-  const style = commentStyleForFile(file);
-  if (!style)
-    return findings;
-  const spans = stringSpans(content, style, /\.go$/i.test(file));
-  if (spans.length === 0)
-    return findings;
-  const lineStarts = [0];
-  for (let i = 0; i < content.length; i++) {
-    if (content[i] === "\n")
-      lineStarts.push(i + 1);
-  }
-  return findings.filter((f) => {
-    if (!ruleIds.has(f.ruleId))
-      return true;
-    const start = lineStarts[f.location.line - 1] ?? 0;
-    const offset = start + ((f.location.column ?? 1) - 1);
-    return !offsetInSpans(spans, offset);
-  });
-}
-var C_LIKE, HASH_LIKE;
-var init_comments = __esm({
-  "../core/dist/comments.js"() {
-    "use strict";
-    C_LIKE = [
-      ".js",
-      ".jsx",
-      ".ts",
-      ".tsx",
-      ".mjs",
-      ".cjs",
-      ".vue",
-      ".svelte",
-      ".go",
-      ".java",
-      ".kt",
-      ".kts",
-      ".cs",
-      ".rs",
-      ".c",
-      ".h",
-      ".cc",
-      ".cpp",
-      ".cxx",
-      ".hpp",
-      ".hh",
-      // PHP and Scala also use C-style `//` + `/* */` comments (PHP additionally uses
-      // `#`, handled by the hash lexer running first would miss `//`; C-style covers both
-      // since PHP `//` is the common form and `#` lines are rare in modern PHP).
-      ".php",
-      ".php3",
-      ".php4",
-      ".php5",
-      ".phtml",
-      ".scala",
-      ".sc",
-      ".swift",
-      // Objective-C (.m/.mm) and Dart (.dart) both use C-style `//` + `/* */`.
-      ".m",
-      ".mm",
-      ".dart",
-      // Smart-contract languages (Solidity/Move/Cairo) also use C-style comments.
-      ".sol",
-      ".move",
-      ".cairo"
-    ];
-    HASH_LIKE = [".py", ".pyi", ".pyw", ".rb", ".ex", ".exs"];
-  }
-});
-
-// ../core/dist/cache.js
-import { createHash } from "node:crypto";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import * as path2 from "node:path";
-function hashContent(content) {
-  return createHash("sha256").update(content, "utf8").digest("hex");
-}
-function rulesetFingerprint(detectors2, disabledRules, scopes = { source: true, config: true, deps: true }) {
-  const ids = detectors2.map((d) => d.id).sort();
-  const disabled = [...disabledRules ?? []].sort();
-  return JSON.stringify([VERSION, ids, disabled, scopes.source, scopes.config, scopes.deps]);
-}
-async function loadCache(cacheFile, ruleset) {
-  let raw;
-  try {
-    raw = await readFile(cacheFile, "utf8");
-  } catch {
-    return /* @__PURE__ */ new Map();
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return /* @__PURE__ */ new Map();
-  }
-  if (parsed === null || typeof parsed !== "object" || parsed.version !== CACHE_VERSION || parsed.ruleset !== ruleset || typeof parsed.entries !== "object" || parsed.entries === null) {
-    return /* @__PURE__ */ new Map();
-  }
-  const map = /* @__PURE__ */ new Map();
-  for (const [file, entry] of Object.entries(parsed.entries)) {
-    if (entry && typeof entry.hash === "string" && Array.isArray(entry.findings)) {
-      map.set(file, entry);
-    }
-  }
-  return map;
-}
-async function saveCache(cacheFile, ruleset, entries) {
-  const doc = {
-    version: CACHE_VERSION,
-    ruleset,
-    entries: Object.fromEntries(entries)
-  };
-  try {
-    await mkdir(path2.dirname(cacheFile), { recursive: true });
-    const tmp = `${cacheFile}.tmp-${process.pid}`;
-    await writeFile(tmp, JSON.stringify(doc), "utf8");
-    const { rename: rename2 } = await import("node:fs/promises");
-    await rename2(tmp, cacheFile);
-  } catch {
-  }
-}
-var CACHE_VERSION;
-var init_cache = __esm({
-  "../core/dist/cache.js"() {
-    "use strict";
-    init_version();
-    CACHE_VERSION = 1;
-  }
-});
-
 // ../core/dist/detectors/source.js
 function pushKeygenFinding(findings, rawType, file, content, index, matchLength) {
   const info2 = KEYGEN_INFO[rawType.toLowerCase()];
@@ -2247,36 +706,28 @@ function pushKeygenFinding(findings, rawType, file, content, index, matchLength)
     ...info2.remediation ? { remediation: info2.remediation } : {}
   }));
 }
-function collectCryptoAliases(content) {
+function collectCryptoAliases(content, isCode) {
   const out = /* @__PURE__ */ new Map();
-  const add = (canonical, alias) => {
-    if (!alias || alias === canonical)
-      return;
-    const list = out.get(canonical) ?? [];
-    if (!list.includes(alias))
-      list.push(alias);
-    out.set(canonical, list);
-  };
-  const esm = /import\s*(?:type\s+)?\{([^}]*)\}\s*from\s*['"][^'"]*['"]/g;
-  for (let m = esm.exec(content); m; m = esm.exec(content)) {
-    const spec = /([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)/g;
-    for (let s = spec.exec(m[1]); s; s = spec.exec(m[1])) {
-      if (ALIASABLE.includes(s[1]))
-        add(s[1], s[2]);
-    }
-  }
-  const cjs = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*['"][^'"]*['"]\s*\)/g;
-  for (let m = cjs.exec(content); m; m = cjs.exec(content)) {
-    const spec = /([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)/g;
-    for (let s = spec.exec(m[1]); s; s = spec.exec(m[1])) {
-      if (ALIASABLE.includes(s[1]))
-        add(s[1], s[2]);
+  const imports = [
+    /\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?crypto['"]/g,
+    /\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*['"](?:node:)?crypto['"]\s*\)/g
+  ];
+  for (const re of imports) {
+    for (const m of content.matchAll(re)) {
+      if (!isCode(m.index))
+        continue;
+      const start = m.index + m[0].indexOf("{") + 1;
+      for (const spec of m[1].matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)(?:\s+as\s+|\s*:\s*)([A-Za-z_$][\w$]*)/g)) {
+        const [, original, name] = spec;
+        if (!ALIASABLE.includes(original) || ALIASABLE.includes(name) || !isCode(start + spec.index))
+          continue;
+        if (/\btype\s+$/.test(m[1].slice(Math.max(0, spec.index - 64), spec.index)))
+          continue;
+        out.set(name, original);
+      }
     }
   }
   return out;
-}
-function escapeRe(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function inDocFieldValue(content, index) {
   const lineStart = content.lastIndexOf("\n", index - 1) + 1;
@@ -2304,9 +755,10 @@ var RE_GENERATE_KEYPAIR, RE_GENERATE_KEYPAIR_VAR, KEYGEN_INFO, ALIASABLE, RE_CRE
 var init_source = __esm({
   "../core/dist/detectors/source.js"() {
     "use strict";
+    init_comments();
     init_detect_utils();
     init_cwe();
-    RE_GENERATE_KEYPAIR = /generateKeyPair(?:Sync)?\s*\(\s*['"`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"`]/g;
+    RE_GENERATE_KEYPAIR = /(?<![\w$])generateKeyPair(?:Sync)?\s*\(\s*['"`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"`]/g;
     RE_GENERATE_KEYPAIR_VAR = /(?<![\w$])generateKeyPair(?:Sync)?\s*\(\s*([A-Za-z_$][\w$]*)\s*[,)]/g;
     KEYGEN_INFO = {
       rsa: { algo: "RSA", cat: "kem", sev: "high", hndl: true, label: "RSA" },
@@ -2345,17 +797,19 @@ var init_source = __esm({
       "generateKeyPair",
       "createECDH",
       "createDiffieHellman",
-      "createDiffieHellmanGroup"
+      "createDiffieHellmanGroup",
+      "sign",
+      "verify"
     ];
-    RE_CREATE_SIGN_VERIFY = /create(?:Sign|Verify)\s*\(/g;
+    RE_CREATE_SIGN_VERIFY = /(?<![\w$])create(?:Sign|Verify)\s*\(/g;
     RE_BRACKET_CRYPTO_METHOD = /\[\s*['"`](createSign|createVerify|createECDH|createDiffieHellman|createDiffieHellmanGroup|publicEncrypt|privateDecrypt)['"`]\s*\]\s*\(/g;
     RE_BRACKET_KEYGEN = /\[\s*['"`]generateKeyPair(?:Sync)?['"`]\s*\]\s*\(\s*['"`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"`]/g;
-    RE_ONESHOT_SIGN_VERIFY = /(?<![.\w])(?:crypto\.)?(sign|verify)\s*\(\s*(?:['"`][\w.-]+['"`]|null)\s*,/g;
-    RE_CREATE_DH = /createDiffieHellman(?:Group)?\s*\(/g;
-    RE_GET_DH = /getDiffieHellman\s*\(\s*['"`](modp\d+)['"`]\s*\)/g;
-    RE_CREATE_ECDH = /createECDH\s*\(/g;
-    RE_RSA_ENCRYPT = /(?:crypto\.)?(?:publicEncrypt|privateDecrypt)\s*\(/g;
-    RE_DH_KEYOBJECT = /(?:crypto\.)?diffieHellman\s*\(\s*\{/g;
+    RE_ONESHOT_SIGN_VERIFY = /(?=[csv])(?<![.\w$])(?<!\.\s+)(?:crypto\s*\.\s*)?(sign|verify)\s*\(\s*(?:['"`][\w.-]+['"`]|null)\s*,/g;
+    RE_CREATE_DH = /(?<![\w$])createDiffieHellman(?:Group)?\s*\(/g;
+    RE_GET_DH = /(?<![\w$])getDiffieHellman\s*\(\s*['"`](modp\d+)['"`]\s*\)/g;
+    RE_CREATE_ECDH = /(?<![\w$])createECDH\s*\(/g;
+    RE_RSA_ENCRYPT = /(?<![\w$])(?:crypto\.)?(?:publicEncrypt|privateDecrypt)\s*\(/g;
+    RE_DH_KEYOBJECT = /(?<![\w$])(?:crypto\.)?diffieHellman\s*\(\s*\{/g;
     RE_WEBCRYPTO_ALGO = /\b(RSA-OAEP|RSA-PSS|RSASSA-PKCS1-v1_5|ECDH|ECDSA|Ed25519|Ed448|X25519|X448)\b/gi;
     RE_SUBTLE_CALL = /subtle\s*\.\s*(generateKey|importKey|exportKey|deriveKey|deriveBits|sign|verify|encrypt|decrypt|wrapKey|unwrapKey)\s*\(/g;
     RE_FORGE_RSA = /pki\.rsa\.generateKeyPair\s*\(/g;
@@ -2486,43 +940,41 @@ var init_source = __esm({
       appliesTo: (f) => hasExtension(f, JS_TS_EXTENSIONS),
       detect({ file, content }) {
         const findings = [];
-        eachMatch(RE_GENERATE_KEYPAIR, content, (m) => {
+        const isCode = codePosition(file, content);
+        const eachCall = (re, onCall) => {
+          eachMatch(re, content, (m) => {
+            if (isCode(m.index))
+              onCall(m);
+          });
+        };
+        eachCall(RE_GENERATE_KEYPAIR, (m) => {
           pushKeygenFinding(findings, m[1], file, content, m.index, m[0].length);
         });
-        eachMatch(RE_GENERATE_KEYPAIR_VAR, content, (m) => {
+        eachCall(RE_GENERATE_KEYPAIR_VAR, (m) => {
           findings.push(findingFromRule(RULE_NODE_KEYGEN, { file, content, index: m.index, matchLength: m[0].length }, {
             title: "Classical key generation (variable key type)",
             message: "Generates a classical asymmetric key pair (key type passed as a variable), which is not quantum-safe."
           }));
         });
-        eachMatch(RE_BRACKET_KEYGEN, content, (m) => {
+        eachCall(RE_BRACKET_KEYGEN, (m) => {
           pushKeygenFinding(findings, m[1], file, content, m.index, m[0].length);
         });
-        const aliases = collectCryptoAliases(content);
-        for (const [canonical, names] of aliases) {
-          for (const alias of names) {
-            const a = escapeRe(alias);
+        const aliases = collectCryptoAliases(content, isCode);
+        if (aliases.size) {
+          eachMatch(/(?=[A-Za-z_$])(?<![.\w$])(?<!\.\s+)([A-Za-z_$][\w$]*)\s*\(\s*(?:['"`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"`])?/g, content, (m) => {
+            const canonical = aliases.get(m[1]);
+            if (!canonical || !isCode(m.index))
+              return;
             if (canonical === "generateKeyPairSync" || canonical === "generateKeyPair") {
-              const re = new RegExp(`\\b${a}\\s*\\(\\s*['"\`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"\`]`, "g");
-              eachMatch(re, content, (m) => pushKeygenFinding(findings, m[1], file, content, m.index, m[0].length));
-            } else if (canonical === "createECDH") {
-              eachMatch(new RegExp(`\\b${a}\\s*\\(`, "g"), content, (m) => findings.push(findingFromRule(RULE_NODE_ECDH, {
-                file,
-                content,
-                index: m.index,
-                matchLength: m[0].length
-              })));
-            } else {
-              eachMatch(new RegExp(`\\b${a}\\s*\\(`, "g"), content, (m) => findings.push(findingFromRule(RULE_NODE_DH, {
-                file,
-                content,
-                index: m.index,
-                matchLength: m[0].length
-              })));
+              if (m[2])
+                pushKeygenFinding(findings, m[2], file, content, m.index, m[0].length);
+              return;
             }
-          }
+            const rule2 = canonical === "createECDH" ? RULE_NODE_ECDH : canonical === "sign" || canonical === "verify" ? RULE_NODE_SIGN_ONESHOT : RULE_NODE_DH;
+            findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
+          });
         }
-        eachMatch(RE_CREATE_SIGN_VERIFY, content, (m) => {
+        eachCall(RE_CREATE_SIGN_VERIFY, (m) => {
           findings.push(findingFromRule(RULE_NODE_SIGN, {
             file,
             content,
@@ -2530,7 +982,7 @@ var init_source = __esm({
             matchLength: m[0].length
           }));
         });
-        eachMatch(RE_BRACKET_CRYPTO_METHOD, content, (m) => {
+        eachCall(RE_BRACKET_CRYPTO_METHOD, (m) => {
           const loc = { file, content, index: m.index, matchLength: m[0].length };
           const method = m[1];
           if (method === "createSign" || method === "createVerify") {
@@ -2543,7 +995,7 @@ var init_source = __esm({
             findings.push(findingFromRule(RULE_NODE_DH, loc));
           }
         });
-        eachMatch(RE_ONESHOT_SIGN_VERIFY, content, (m) => {
+        eachCall(RE_ONESHOT_SIGN_VERIFY, (m) => {
           findings.push(findingFromRule(RULE_NODE_SIGN_ONESHOT, {
             file,
             content,
@@ -2551,16 +1003,16 @@ var init_source = __esm({
             matchLength: m[0].length
           }));
         });
-        eachMatch(RE_CREATE_DH, content, (m) => {
+        eachCall(RE_CREATE_DH, (m) => {
           findings.push(findingFromRule(RULE_NODE_DH, { file, content, index: m.index, matchLength: m[0].length }));
         });
-        eachMatch(RE_GET_DH, content, (m) => {
+        eachCall(RE_GET_DH, (m) => {
           findings.push(findingFromRule(RULE_NODE_DH_MODP, { file, content, index: m.index, matchLength: m[0].length }, {
             title: `Diffie-Hellman MODP group (${m[1]})`,
             message: `Named finite-field DH MODP group "${m[1]}" is broken by Shor's algorithm (harvest-now-decrypt-later).`
           }));
         });
-        eachMatch(RE_CREATE_ECDH, content, (m) => {
+        eachCall(RE_CREATE_ECDH, (m) => {
           findings.push(findingFromRule(RULE_NODE_ECDH, {
             file,
             content,
@@ -2568,7 +1020,7 @@ var init_source = __esm({
             matchLength: m[0].length
           }));
         });
-        eachMatch(RE_RSA_ENCRYPT, content, (m) => {
+        eachCall(RE_RSA_ENCRYPT, (m) => {
           findings.push(findingFromRule(RULE_NODE_RSA_ENCRYPT, {
             file,
             content,
@@ -2576,7 +1028,7 @@ var init_source = __esm({
             matchLength: m[0].length
           }));
         });
-        eachMatch(RE_DH_KEYOBJECT, content, (m) => {
+        eachCall(RE_DH_KEYOBJECT, (m) => {
           findings.push(findingFromRule(RULE_NODE_DH_KEYOBJECT, {
             file,
             content,
@@ -3094,10 +1546,10 @@ function collectPyModuleAliases(content) {
   const add = (mod, alias) => {
     if (!alias || alias === mod || !(mod in PY_MODULE_RULES))
       return;
-    const list = out.get(mod) ?? [];
-    if (!list.includes(alias))
-      list.push(alias);
-    out.set(mod, list);
+    const list2 = out.get(mod) ?? [];
+    if (!list2.includes(alias))
+      list2.push(alias);
+    out.set(mod, list2);
   };
   const fromRe = /(?:^|\n)[ \t]*from\s+[\w.]+\s+import\s+([^\n#]+)/g;
   for (let m = fromRe.exec(content); m; m = fromRe.exec(content)) {
@@ -3357,25 +1809,44 @@ var init_python = __esm({
 });
 
 // ../core/dist/detectors/go.js
-var RE_GO_RSA_KEYGEN, RE_GO_RSA_ENCRYPT, RE_GO_RSA_SIGN, RE_GO_ECDSA, RE_GO_ECDH, RE_GO_X25519, RE_GO_ED25519, RE_GO_DSA, RE_GO_RSA_DECRYPT, RE_GO_RSA_VERIFY, RE_GO_ECDSA_VERIFY, RE_GO_ED25519_VERIFY, RE_GO_ECDH_CLASSIC, RE_GO_TLS_SKIP_VERIFY, RE_GO_TLS_LEGACY_VERSION, RE_GO_JWT_SIGNINGMETHOD, RULE_GO_RSA_KEYGEN, RULE_GO_RSA_ENCRYPT, RULE_GO_RSA_SIGN, RULE_GO_ECDSA, RULE_GO_ECDH, RULE_GO_X25519, RULE_GO_ED25519, RULE_GO_DSA, RULE_GO_RSA_DECRYPT, RULE_GO_RSA_VERIFY, RULE_GO_ECDSA_VERIFY, RULE_GO_ED25519_VERIFY, RULE_GO_ECDH_CLASSIC, RULE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_LEGACY_VERSION, RULE_GO_JWT_SIGNINGMETHOD, RE_GO_X509_PARSE, RULE_GO_X509_PARSE, goDetector;
+function goBindings(content, isCode) {
+  const imports = /* @__PURE__ */ new Map();
+  const bare = /* @__PURE__ */ new Map();
+  for (const block of content.matchAll(/\bimport\b\s*(?:\(([^)]{0,16384})\)|([^\r\n]+))/g)) {
+    if (!isCode(block.index))
+      continue;
+    const specs = block[1] ?? block[2];
+    const base = block.index + block[0].length - specs.length - (block[1] !== void 0 ? 1 : 0);
+    for (const spec of specs.matchAll(/(?:^|[;\n])[ \t]*((?:\.|[a-zA-Z_]\w*)?[ \t]*"([^"\r\n]+)")/g)) {
+      const path10 = spec[2];
+      const alias = spec[1].slice(0, spec[1].indexOf('"')).trim();
+      const start = base + spec.index + spec[0].length - spec[1].length;
+      if (!isCode(alias ? start : start - 1))
+        continue;
+      const name = path10.replace(/\/v\d+$/, "").split("/").pop();
+      if (alias && path10 === "crypto/" + name && !imports.has(name))
+        imports.set(name, "");
+      if (alias === "_")
+        continue;
+      if (alias === ".") {
+        for (const [method, rule2] of Object.entries(GO_CALLS.get(path10) ?? {})) {
+          bare.set(method, bare.has(method) ? void 0 : rule2);
+        }
+      } else {
+        imports.set(alias || name, path10);
+      }
+    }
+  }
+  return { imports, bare };
+}
+var RE_GO_SCALAR, RE_GO_TLS_SKIP_VERIFY, RE_GO_TLS_LEGACY_VERSION, RE_GO_JWT_SIGNINGMETHOD, RULE_GO_RSA_KEYGEN, RULE_GO_RSA_ENCRYPT, RULE_GO_RSA_SIGN, RULE_GO_ECDSA, RULE_GO_ECDH, RULE_GO_X25519, RULE_GO_ED25519, RULE_GO_DSA, RULE_GO_RSA_DECRYPT, RULE_GO_RSA_VERIFY, RULE_GO_ECDSA_VERIFY, RULE_GO_ED25519_VERIFY, RULE_GO_ECDH_CLASSIC, RULE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_LEGACY_VERSION, RULE_GO_JWT_SIGNINGMETHOD, RE_GO_X509_PARSE, RULE_GO_X509_PARSE, RULE_GO_X448, RULE_GO_SECP, GO_CALLS, goDetector;
 var init_go = __esm({
   "../core/dist/detectors/go.js"() {
     "use strict";
+    init_comments();
     init_detect_utils();
     init_cwe();
-    RE_GO_RSA_KEYGEN = /\brsa\.GenerateKey\s*\(|\brsa\.GenerateMultiPrimeKey\s*\(/g;
-    RE_GO_RSA_ENCRYPT = /\brsa\.EncryptOAEP\s*\(|\brsa\.EncryptPKCS1v15\s*\(/g;
-    RE_GO_RSA_SIGN = /\brsa\.SignPKCS1v15\s*\(|\brsa\.SignPSS\s*\(/g;
-    RE_GO_ECDSA = /\becdsa\.GenerateKey\s*\(|\becdsa\.SignASN1\s*\(|\becdsa\.Sign\s*\(/g;
-    RE_GO_ECDH = /\becdh\.(?:P256|P384|P521)\s*\(/g;
-    RE_GO_X25519 = /\becdh\.X25519\s*\(/g;
-    RE_GO_ED25519 = /\bed25519\.GenerateKey\s*\(|\bed25519\.Sign\s*\(/g;
-    RE_GO_DSA = /\bdsa\.GenerateKey\s*\(|\bdsa\.GenerateParameters\s*\(/g;
-    RE_GO_RSA_DECRYPT = /\brsa\.DecryptOAEP\s*\(/g;
-    RE_GO_RSA_VERIFY = /\brsa\.VerifyPKCS1v15\s*\(|\brsa\.VerifyPSS\s*\(/g;
-    RE_GO_ECDSA_VERIFY = /\becdsa\.Verify(?:ASN1)?\s*\(/g;
-    RE_GO_ED25519_VERIFY = /\bed25519\.Verify\s*\(/g;
-    RE_GO_ECDH_CLASSIC = /\belliptic\.GenerateKey\s*\(|\.ScalarMult\s*\(/g;
+    RE_GO_SCALAR = /\.ScalarMult\s*\(/g;
     RE_GO_TLS_SKIP_VERIFY = /InsecureSkipVerify:\s*true/g;
     RE_GO_TLS_LEGACY_VERSION = /MinVersion:\s*tls\.Version(?:TLS1[01]|SSL30)/g;
     RE_GO_JWT_SIGNINGMETHOD = /\bSigningMethod(RS|PS|ES)(?:256|384|512)\b|\bSigningMethodEdDSA\b/g;
@@ -3481,7 +1952,7 @@ var init_go = __esm({
     RULE_GO_RSA_DECRYPT = {
       id: "go-rsa-decrypt",
       title: "Go RSA public-key decryption",
-      description: "crypto/rsa DecryptOAEP",
+      description: "crypto/rsa DecryptOAEP / DecryptPKCS1v15",
       category: "kem",
       severity: "high",
       confidence: "high",
@@ -3592,6 +2063,63 @@ var init_go = __esm({
       message: "This code parses/marshals classical asymmetric key or X.509 certificate material (x509.*), a quantum forgery/harvest surface.",
       remediation: "Inventory the key/cert types handled here; plan PQC (ML-DSA) certificate + key migration."
     };
+    RULE_GO_X448 = {
+      ...RULE_GO_X25519,
+      id: "go-x448",
+      title: "Go X448 key agreement",
+      description: "CIRCL dh/x448 key generation or agreement",
+      algorithm: "X448",
+      message: "CIRCL X448 key agreement is exposed to harvest-now-decrypt-later."
+    };
+    RULE_GO_SECP = {
+      ...RULE_GO_ECDH_CLASSIC,
+      id: "go-secp256k1",
+      title: "Go secp256k1 key generation",
+      description: "Decred secp256k1 private key generation",
+      message: "A secp256k1 private key can be used for ECDSA signatures or ECDH key agreement."
+    };
+    GO_CALLS = /* @__PURE__ */ new Map([
+      [
+        "crypto/rsa",
+        {
+          GenerateKey: RULE_GO_RSA_KEYGEN,
+          GenerateMultiPrimeKey: RULE_GO_RSA_KEYGEN,
+          EncryptOAEP: RULE_GO_RSA_ENCRYPT,
+          EncryptPKCS1v15: RULE_GO_RSA_ENCRYPT,
+          SignPKCS1v15: RULE_GO_RSA_SIGN,
+          SignPSS: RULE_GO_RSA_SIGN,
+          DecryptOAEP: RULE_GO_RSA_DECRYPT,
+          DecryptPKCS1v15: RULE_GO_RSA_DECRYPT,
+          VerifyPKCS1v15: RULE_GO_RSA_VERIFY,
+          VerifyPSS: RULE_GO_RSA_VERIFY
+        }
+      ],
+      [
+        "crypto/ecdsa",
+        {
+          GenerateKey: RULE_GO_ECDSA,
+          Sign: RULE_GO_ECDSA,
+          SignASN1: RULE_GO_ECDSA,
+          Verify: RULE_GO_ECDSA_VERIFY,
+          VerifyASN1: RULE_GO_ECDSA_VERIFY
+        }
+      ],
+      [
+        "crypto/ed25519",
+        { GenerateKey: RULE_GO_ED25519, Sign: RULE_GO_ED25519, Verify: RULE_GO_ED25519_VERIFY }
+      ],
+      ["crypto/dsa", { GenerateKey: RULE_GO_DSA, GenerateParameters: RULE_GO_DSA }],
+      [
+        "crypto/ecdh",
+        { P256: RULE_GO_ECDH, P384: RULE_GO_ECDH, P521: RULE_GO_ECDH, X25519: RULE_GO_X25519 }
+      ],
+      ["crypto/elliptic", { GenerateKey: RULE_GO_ECDH_CLASSIC }],
+      ["github.com/cloudflare/circl/dh/x448", { KeyGen: RULE_GO_X448, Shared: RULE_GO_X448 }],
+      [
+        "github.com/decred/dcrd/dcrec/secp256k1/v4",
+        { GeneratePrivateKey: RULE_GO_SECP, GeneratePrivateKeyFromRand: RULE_GO_SECP }
+      ]
+    ]);
     goDetector = {
       id: "go-crypto",
       description: "Classical asymmetric crypto in Go (crypto/rsa, ecdsa, ecdh, ed25519, dsa)",
@@ -3604,6 +2132,8 @@ var init_go = __esm({
         RULE_GO_ECDSA,
         RULE_GO_ECDH,
         RULE_GO_X25519,
+        RULE_GO_X448,
+        RULE_GO_SECP,
         RULE_GO_ED25519,
         RULE_GO_DSA,
         RULE_GO_RSA_DECRYPT,
@@ -3619,20 +2149,17 @@ var init_go = __esm({
       appliesTo: (f) => hasExtension(f, GO_EXTENSIONS),
       detect({ file, content }) {
         const findings = [];
-        const add = (re, rule2) => eachMatch(re, content, (m) => findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
-        add(RE_GO_RSA_KEYGEN, RULE_GO_RSA_KEYGEN);
-        add(RE_GO_RSA_ENCRYPT, RULE_GO_RSA_ENCRYPT);
-        add(RE_GO_RSA_SIGN, RULE_GO_RSA_SIGN);
-        add(RE_GO_ECDSA, RULE_GO_ECDSA);
-        add(RE_GO_ECDH, RULE_GO_ECDH);
-        add(RE_GO_X25519, RULE_GO_X25519);
-        add(RE_GO_ED25519, RULE_GO_ED25519);
-        add(RE_GO_DSA, RULE_GO_DSA);
-        add(RE_GO_RSA_DECRYPT, RULE_GO_RSA_DECRYPT);
-        add(RE_GO_RSA_VERIFY, RULE_GO_RSA_VERIFY);
-        add(RE_GO_ECDSA_VERIFY, RULE_GO_ECDSA_VERIFY);
-        add(RE_GO_ED25519_VERIFY, RULE_GO_ED25519_VERIFY);
-        add(RE_GO_ECDH_CLASSIC, RULE_GO_ECDH_CLASSIC);
+        const isCode = codePosition(file, content);
+        const add = (re, rule2) => eachMatch(re, content, (m) => isCode(m.index) && findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
+        const { imports, bare } = goBindings(content, isCode);
+        eachMatch(/(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?([A-Z]\w*)\s*\(/g, content, (m) => {
+          const [, name, method] = m;
+          const rule2 = name ? GO_CALLS.get(imports.get(name) ?? "crypto/" + name)?.[method] : bare.get(method);
+          if (!rule2 || !isCode(m.index))
+            return;
+          findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
+        });
+        add(RE_GO_SCALAR, RULE_GO_ECDH_CLASSIC);
         add(RE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_SKIP_VERIFY);
         add(RE_GO_TLS_LEGACY_VERSION, RULE_GO_TLS_LEGACY_VERSION);
         add(RE_GO_X509_PARSE, RULE_GO_X509_PARSE);
@@ -3647,6 +2174,45 @@ var init_go = __esm({
 });
 
 // ../core/dist/detectors/java.js
+function literalAlgorithm(expr) {
+  const parts = expr.split("+").map((p) => p.trim());
+  if (!parts.every((p) => /^"[\w./-]+"$/.test(p)))
+    return;
+  return parts.map((p) => p.slice(1, -1)).join("");
+}
+function jcaBindings(content, isCode) {
+  const bindings = /* @__PURE__ */ new Map();
+  function bind(name, expressions) {
+    const names = /* @__PURE__ */ new Set();
+    for (const expr of expressions) {
+      const alg = literalAlgorithm(expr);
+      if (!alg) {
+        names.clear();
+        break;
+      }
+      names.add(alg);
+    }
+    bindings.set(name, bindings.has(name) ? [] : [...names]);
+  }
+  const declarations = /\b(?:final\s+String\s+(\w+)\s*=\s*([^;{}]{1,512});|val\s+(\w+)(?:\s*:\s*String)?\s*=\s*([^\r\n;{}]{1,512}))/g;
+  for (const m of content.matchAll(declarations)) {
+    if (!isCode(m.index))
+      continue;
+    const expression = m[2] ?? m[4];
+    const branches = /^\s*!?\w+\s*\?([^?:]+):([^?:]+)$/.exec(expression);
+    bind(m[1] ?? m[3], branches ? [branches[1], branches[2]] : [expression]);
+  }
+  const selectors = /\bfun\s+(\w+)\s*\(\s*\)\s*(?::\s*String\s*)?=\s*when\s*\(\w+\)\s*\{([^{}]{1,512})\}/g;
+  for (const m of content.matchAll(selectors)) {
+    if (!isCode(m.index))
+      continue;
+    const arms = m[2].trim().split(/[\r\n;]+/).map((line) => /^\s*(?:\w+|"[\w.-]+")\s*->\s*("[\w./-]+")\s*$/.exec(line));
+    if (!arms.every(Boolean) || !/\belse\s*->/.test(m[2]))
+      continue;
+    bind(m[1] + "()", arms.map((arm) => arm[1]));
+  }
+  return bindings;
+}
 function classifyGetInstance(factory, rawAlg) {
   const alg = rawAlg.split("/")[0].trim().toUpperCase();
   const isSignature = factory === "Signature";
@@ -3660,25 +2226,28 @@ function classifyGetInstance(factory, rawAlg) {
     return isSignature ? RULE_JAVA_ECDSA_SIGN : RULE_JAVA_EC_KEYGEN;
   if (alg.includes("ED25519") || alg.includes("ED448") || alg.includes("EDDSA"))
     return RULE_JAVA_EDDSA;
-  if (alg.includes("X25519") || alg.includes("X448") || alg === "XDH")
+  if (alg === "X448")
+    return JAVA_X448;
+  if (alg === "X25519" || alg === "XDH")
     return RULE_JAVA_XDH;
   if (alg.includes("PSS"))
     return RULE_JAVA_RSA_SIGN;
   if (alg.includes("RSA"))
     return isSignature ? RULE_JAVA_RSA_SIGN : RULE_JAVA_RSA;
-  if (alg.includes("DSA"))
+  if (/^(?:[\w-]+WITH)?DSA(?:INP1363FORMAT)?$/.test(alg))
     return RULE_JAVA_DSA;
   if (alg.includes("DH") || alg.includes("DIFFIEHELLMAN"))
     return RULE_JAVA_DH;
   return null;
 }
-var RE_JAVA_GETINSTANCE, RE_JAVA_BC, RE_JAVA_BC_CURVE, RE_JAVA_BC_BARE, RE_JAVA_TLS_LEGACY, RE_JAVA_TLS_NOVERIFY, RE_JAVA_JWT_ALG, RULE_JAVA_RSA, RULE_JAVA_RSA_SIGN, RULE_JAVA_EC_KEYGEN, RULE_JAVA_ECDSA_SIGN, RULE_JAVA_ECDH, RULE_JAVA_DSA, RULE_JAVA_DH, RULE_JAVA_XDH, RULE_JAVA_EDDSA, RULE_JAVA_BC_X448, RULE_JAVA_BC_X25519, RULE_JAVA_BC_EDDSA, RULE_JAVA_TLS_LEGACY, RULE_JAVA_TLS_NOVERIFY, RULE_JAVA_JWT_ALG, BC_CLASS_RULES, BC_CURVE_CLASS_RULES, javaDetector;
+var RE_JAVA_GETINSTANCE, RE_JAVA_BC, RE_JAVA_BC_CURVE, RE_JAVA_BC_BARE, RE_JAVA_TLS_LEGACY, RE_JAVA_TLS_NOVERIFY, RE_JAVA_JWT_ALG, RULE_JAVA_RSA, RULE_JAVA_RSA_SIGN, RULE_JAVA_EC_KEYGEN, RULE_JAVA_EC_PARAMETERS, RULE_JAVA_ECDSA_SIGN, RULE_JAVA_ECDH, RULE_JAVA_DSA, RULE_JAVA_DH, RULE_JAVA_XDH, JAVA_X448, RULE_JAVA_EDDSA, RULE_JAVA_BC_X448, RULE_JAVA_BC_X25519, RULE_JAVA_BC_EDDSA, RULE_JAVA_TLS_LEGACY, RULE_JAVA_TLS_NOVERIFY, RULE_JAVA_JWT_ALG, BC_CLASS_RULES, BC_CURVE_CLASS_RULES, javaDetector;
 var init_java = __esm({
   "../core/dist/detectors/java.js"() {
     "use strict";
+    init_comments();
     init_detect_utils();
     init_cwe();
-    RE_JAVA_GETINSTANCE = /\b(KeyPairGenerator|Signature|Cipher|KeyAgreement|KeyFactory)\s*\.\s*getInstance\s*\(\s*"([^"]+)"/g;
+    RE_JAVA_GETINSTANCE = /\b(KeyPairGenerator|Signature|Cipher|KeyAgreement|KeyFactory)\s*\.\s*getInstance\s*\(\s*(?:"([^"\r\n]+)"|([a-zA-Z_]\w*)(\s*\(\s*\))?)(?=\s*[,)]|$)/g;
     RE_JAVA_BC = /\bnew\s+(RSAKeyPairGenerator|DSAKeyPairGenerator|ECKeyPairGenerator|ECDSASigner|Ed25519Signer|Ed448Signer|X25519Agreement|X448Agreement|ECDHBasicAgreement|DHBasicAgreement|X25519KeyPairGenerator|X448KeyPairGenerator|Ed25519KeyPairGenerator|Ed448KeyPairGenerator|X448PrivateKeyParameters|RSAEngine|OAEPEncoding)\s*\(/g;
     RE_JAVA_BC_CURVE = /(?<!\bnew\s+)\b(X448KeyPairGenerator|X448Agreement|X448PrivateKeyParameters|X25519KeyPairGenerator|X25519Agreement|Ed448KeyPairGenerator|Ed448Signer|Ed25519KeyPairGenerator|Ed25519Signer)\s*\(/g;
     RE_JAVA_BC_BARE = /(?<!\bnew\s+)\b(RSAKeyPairGenerator|DSAKeyPairGenerator|ECKeyPairGenerator|ECDSASigner|ECDHBasicAgreement|DHBasicAgreement|RSAEngine|OAEPEncoding)\s*\(/g;
@@ -3722,6 +2291,14 @@ var init_java = __esm({
       cwe: CWE_BROKEN_CRYPTO,
       message: "Generates a classical EC key pair (Java/JCA). EC keys feed BOTH ECDSA signatures and ECDH key agreement; the ECDH path is harvest-now-decrypt-later exposed.",
       remediation: "For key agreement: hybrid X25519MLKEM768 (ML-KEM-768). For signatures: ML-DSA-65 (FIPS 204)."
+    };
+    RULE_JAVA_EC_PARAMETERS = {
+      ...RULE_JAVA_EC_KEYGEN,
+      id: "java-ec-parameters",
+      title: "Java named elliptic curve selection",
+      description: "BouncyCastle ECNamedCurveTable parameter lookup",
+      confidence: "medium",
+      message: "Selects classical EC parameters usable for ECDH or ECDSA."
     };
     RULE_JAVA_ECDSA_SIGN = {
       id: "java-ecdsa-sign",
@@ -3785,6 +2362,7 @@ var init_java = __esm({
       cwe: CWE_BROKEN_CRYPTO,
       message: "X25519/X448 (Java/JCA) is modern but still classical key agreement \u2014 harvest-now-decrypt-later."
     };
+    JAVA_X448 = { ...RULE_JAVA_XDH, algorithm: "X448" };
     RULE_JAVA_EDDSA = {
       id: "java-eddsa",
       title: "Java Ed25519/Ed448 signature",
@@ -3878,12 +2456,12 @@ var init_java = __esm({
       Ed25519Signer: RULE_JAVA_EDDSA,
       Ed448Signer: RULE_JAVA_EDDSA,
       X25519Agreement: RULE_JAVA_XDH,
-      X448Agreement: RULE_JAVA_XDH,
+      X448Agreement: JAVA_X448,
       ECDHBasicAgreement: RULE_JAVA_ECDH,
       DHBasicAgreement: RULE_JAVA_DH,
       X25519KeyPairGenerator: RULE_JAVA_XDH,
-      X448KeyPairGenerator: RULE_JAVA_XDH,
-      X448PrivateKeyParameters: RULE_JAVA_XDH,
+      X448KeyPairGenerator: JAVA_X448,
+      X448PrivateKeyParameters: JAVA_X448,
       Ed25519KeyPairGenerator: RULE_JAVA_EDDSA,
       Ed448KeyPairGenerator: RULE_JAVA_EDDSA,
       RSAEngine: RULE_JAVA_RSA,
@@ -3909,6 +2487,7 @@ var init_java = __esm({
         RULE_JAVA_RSA,
         RULE_JAVA_RSA_SIGN,
         RULE_JAVA_EC_KEYGEN,
+        RULE_JAVA_EC_PARAMETERS,
         RULE_JAVA_ECDSA_SIGN,
         RULE_JAVA_ECDH,
         RULE_JAVA_DSA,
@@ -3925,25 +2504,51 @@ var init_java = __esm({
       appliesTo: (f) => hasExtension(f, JAVA_EXTENSIONS),
       detect({ file, content }) {
         const findings = [];
+        const isCode = codePosition(file, content);
+        let bindings;
         eachMatch(RE_JAVA_GETINSTANCE, content, (m) => {
-          const rule2 = classifyGetInstance(m[1], m[2]);
-          if (!rule2)
+          if (!isCode(m.index))
             return;
-          findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
+          if (m[3])
+            bindings ??= jcaBindings(content, isCode);
+          const algorithms = m[2] ? [m[2]] : bindings?.get(m[3] + (m[4] ? "()" : "")) ?? [];
+          const seen = /* @__PURE__ */ new Set();
+          for (const alg of algorithms) {
+            const rule2 = classifyGetInstance(m[1], alg);
+            if (!rule2 || seen.has(rule2.id + rule2.algorithm))
+              continue;
+            seen.add(rule2.id + rule2.algorithm);
+            findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }, algorithms.length > 1 ? { confidence: "medium" } : {}));
+          }
+        });
+        eachMatch(/\bECNamedCurveTable\s*\.\s*getParameterSpec\s*\(\s*"(?:secp(?:(?:192|224|256)[kr]|(?:384|521)r)1|prime256v1)"\s*\)/g, content, (m) => {
+          if (isCode(m.index))
+            findings.push(findingFromRule(RULE_JAVA_EC_PARAMETERS, {
+              file,
+              content,
+              index: m.index,
+              matchLength: m[0].length
+            }));
         });
         eachMatch(RE_JAVA_BC, content, (m) => {
+          if (!isCode(m.index))
+            return;
           const rule2 = BC_CLASS_RULES[m[1]];
           if (!rule2)
             return;
           findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
         });
         eachMatch(RE_JAVA_BC_CURVE, content, (m) => {
+          if (!isCode(m.index))
+            return;
           const rule2 = BC_CURVE_CLASS_RULES[m[1]];
           if (!rule2)
             return;
           findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
         });
         eachMatch(RE_JAVA_BC_BARE, content, (m) => {
+          if (!isCode(m.index))
+            return;
           const rule2 = BC_CLASS_RULES[m[1]];
           if (!rule2)
             return;
@@ -3980,16 +2585,32 @@ var init_java = __esm({
 });
 
 // ../core/dist/detectors/csharp.js
-var RE_CS_RSA, RE_CS_ECDSA, RE_CS_ECDH, RE_CS_DSA, RE_CS_TLS_CERT_VALIDATION, RE_CS_TLS_LEGACY_VERSION, RE_CS_JWT_ALG, RE_CS_BC_EDDSA, RE_CS_BC_X25519, RE_CS_BC_X448, RE_CS_BC_DH, RULE_CS_RSA, RULE_CS_ECDSA, RULE_CS_ECDH, RULE_CS_DSA, RULE_CS_TLS_CERT, RULE_CS_TLS_LEGACY, RULE_CS_JWT_ALG, RULE_CS_BC_EDDSA, RULE_CS_BC_X25519, RULE_CS_BC_X448, RULE_CS_BC_DH, csharpDetector;
+function csharpBindings(content, isCode) {
+  const aliases = /* @__PURE__ */ new Map();
+  let bc = false;
+  eachMatch(/\busing\s+(?:(\w+)\s*=\s*)?(?:global::)?([\w.]+)\s*;/g, content, (m) => {
+    if (!isCode(m.index))
+      return;
+    if (m[1])
+      aliases.set(m[1], m[2]);
+    else if (m[2] === BC_SIGNERS)
+      bc = true;
+  });
+  return (name, factory) => {
+    const qualified = aliases.get(name) ?? name;
+    if (!factory && (qualified === BC_SIGNERS + ".ECDsaSigner" || bc && qualified === "ECDsaSigner"))
+      return RULE_CS_ECDSA;
+    const type = qualified.startsWith(DOTNET_PREFIX) ? qualified.slice(DOTNET_PREFIX.length) : qualified;
+    return (factory ? CS_FACTORIES : CS_PROVIDERS).get(type);
+  };
+}
+var RE_CS_TLS_CERT_VALIDATION, RE_CS_TLS_LEGACY_VERSION, RE_CS_JWT_ALG, RE_CS_BC_EDDSA, RE_CS_BC_X25519, RE_CS_BC_X448, RE_CS_BC_DH, RULE_CS_RSA, RULE_CS_ECDSA, RULE_CS_ECDH, RULE_CS_DSA, RULE_CS_TLS_CERT, RULE_CS_TLS_LEGACY, RULE_CS_JWT_ALG, RULE_CS_BC_EDDSA, RULE_CS_BC_X25519, RULE_CS_BC_X448, RULE_CS_BC_DH, CS_FACTORIES, CS_PROVIDERS, DOTNET_PREFIX, BC_SIGNERS, csharpDetector;
 var init_csharp = __esm({
   "../core/dist/detectors/csharp.js"() {
     "use strict";
+    init_comments();
     init_detect_utils();
     init_cwe();
-    RE_CS_RSA = /\bRSA\.Create\s*\(|\bnew\s+RSACryptoServiceProvider\s*\(|\bnew\s+RSACng\s*\(|\bnew\s+RSAOpenSsl\s*\(/g;
-    RE_CS_ECDSA = /\bECDsa\.Create\s*\(|\bnew\s+ECDsaCng\s*\(|\bnew\s+ECDsaOpenSsl\s*\(/g;
-    RE_CS_ECDH = /\bECDiffieHellman\.Create\s*\(|\bnew\s+ECDiffieHellmanCng\s*\(|\bnew\s+ECDiffieHellmanOpenSsl\s*\(/g;
-    RE_CS_DSA = /\bDSA\.Create\s*\(|\bnew\s+DSACryptoServiceProvider\s*\(|\bnew\s+DSACng\s*\(/g;
     RE_CS_TLS_CERT_VALIDATION = /\bDangerousAcceptAnyServerCertificateValidator\b|ServerCertificateCustomValidationCallback\s*=\s*(?:[^;\n]{0,80}=>\s*(?:true\b|\{\s*return\s+true\b)|delegate\s*(?:\([^)]{0,80}\))?\s*\{\s*return\s+true\b)/g;
     RE_CS_TLS_LEGACY_VERSION = /\bSslProtocols\.(?:Tls|Tls11|Ssl3)\b/g;
     RE_CS_JWT_ALG = /\bSecurityAlgorithms\.(?:Rsa|Ecdsa)Sha(?:256|384|512)(?:Signature)?\b/g;
@@ -4012,7 +2633,7 @@ var init_csharp = __esm({
     RULE_CS_ECDSA = {
       id: "csharp-ecdsa",
       title: "C# ECDSA signature",
-      description: "System.Security.Cryptography ECDsa.Create / ECDsaCng",
+      description: "System.Security.Cryptography ECDsa.Create / ECDsaCng or BouncyCastle ECDsaSigner",
       category: "signature",
       severity: "high",
       confidence: "high",
@@ -4133,6 +2754,26 @@ var init_csharp = __esm({
       cwe: CWE_BROKEN_CRYPTO,
       message: "Finite-field Diffie-Hellman (BouncyCastle) is broken by Shor's algorithm (harvest-now-decrypt-later)."
     };
+    CS_FACTORIES = /* @__PURE__ */ new Map([
+      ["RSA", RULE_CS_RSA],
+      ["ECDsa", RULE_CS_ECDSA],
+      ["ECDiffieHellman", RULE_CS_ECDH],
+      ["DSA", RULE_CS_DSA]
+    ]);
+    CS_PROVIDERS = /* @__PURE__ */ new Map([
+      ["RSACng", RULE_CS_RSA],
+      ["RSAOpenSsl", RULE_CS_RSA],
+      ["RSACryptoServiceProvider", RULE_CS_RSA],
+      ["ECDsaCng", RULE_CS_ECDSA],
+      ["ECDsaOpenSsl", RULE_CS_ECDSA],
+      ["ECDiffieHellmanCng", RULE_CS_ECDH],
+      ["ECDiffieHellmanOpenSsl", RULE_CS_ECDH],
+      ["DSACng", RULE_CS_DSA],
+      ["DSAOpenSsl", RULE_CS_DSA],
+      ["DSACryptoServiceProvider", RULE_CS_DSA]
+    ]);
+    DOTNET_PREFIX = "System.Security.Cryptography.";
+    BC_SIGNERS = "Org.BouncyCastle.Crypto.Signers";
     csharpDetector = {
       id: "csharp-crypto",
       description: "Classical asymmetric crypto (System.Security.Cryptography) and insecure TLS config in C#/.NET",
@@ -4155,10 +2796,13 @@ var init_csharp = __esm({
       detect({ file, content }) {
         const findings = [];
         const add = (re, rule2) => eachMatch(re, content, (m) => findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
-        add(RE_CS_ECDSA, RULE_CS_ECDSA);
-        add(RE_CS_ECDH, RULE_CS_ECDH);
-        add(RE_CS_RSA, RULE_CS_RSA);
-        add(RE_CS_DSA, RULE_CS_DSA);
+        const isCode = codePosition(file, content);
+        const resolve3 = csharpBindings(content, isCode);
+        eachMatch(/\bnew\s+(?:global::)?([\w.]+)\s*\(|(?<![\w.])(?:global::)?([\w.]+)\s*\.\s*Create\s*\(/g, content, (m) => {
+          const rule2 = resolve3(m[1] ?? m[2], !!m[2]);
+          if (rule2 && isCode(m.index))
+            findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
+        });
         add(RE_CS_TLS_CERT_VALIDATION, RULE_CS_TLS_CERT);
         add(RE_CS_TLS_LEGACY_VERSION, RULE_CS_TLS_LEGACY);
         add(RE_CS_JWT_ALG, RULE_CS_JWT_ALG);
@@ -4173,33 +2817,40 @@ var init_csharp = __esm({
 });
 
 // ../core/dist/detectors/rust.js
-function escapeRustRe(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-function collectRustTypeAliases(content) {
-  const out = [];
-  const push = (crate, orig, alias) => {
-    if (!alias || alias === orig)
-      return;
-    const rule2 = RUST_ALIASABLE[`${crate}::${orig}`];
-    if (rule2)
-      out.push({ alias, rule: rule2 });
-  };
-  const braced = /\buse\s+([\w:]+)::\{([^}]*)\}/g;
-  for (let m = braced.exec(content); m; m = braced.exec(content)) {
-    const specRe = /([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)/g;
-    for (let s = specRe.exec(m[2]); s; s = specRe.exec(m[2]))
-      push(m[1], s[1], s[2]);
+function rustBindings(content, isCode) {
+  const aliases = /* @__PURE__ */ new Map();
+  const ring = /* @__PURE__ */ new Set();
+  let secp = false;
+  const imports = /\buse\s+([\w:]+)::(?:\{([^}]*)\}|(\w+(?:\s+as\s+\w+)?))\s*;/g;
+  for (const m of content.matchAll(imports)) {
+    if (!isCode(m.index))
+      continue;
+    const crate = m[1];
+    const specs = m[2] ?? m[3];
+    const start = m.index + (m[2] !== void 0 ? m[0].indexOf("{") + 1 : m[0].lastIndexOf(specs));
+    for (const spec of specs.matchAll(/(?<![:\w])(\w+)(?:\s+as\s+(\w+))?(?=\s*(?:,|$))/g)) {
+      if (!isCode(start + spec.index))
+        continue;
+      const [, original, alias] = spec;
+      const local = alias ?? original;
+      if (local === "_")
+        continue;
+      if (crate === "ring::agreement" && original === "EphemeralPrivateKey")
+        ring.add(local);
+      if (crate === "secp256k1" && original === "Secp256k1")
+        secp = true;
+      const rule2 = RUST_ALIASABLE[crate + "::" + original];
+      if (alias && alias !== original && rule2)
+        aliases.set(alias, rule2);
+    }
   }
-  const single = /\buse\s+([\w:]+)::([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)/g;
-  for (let m = single.exec(content); m; m = single.exec(content))
-    push(m[1], m[2], m[3]);
-  return out;
+  return { aliases, ring, secp };
 }
 var RE_RUST_RSA, RE_RUST_ECDSA, RE_RUST_ECDH, RE_RUST_ED25519, RE_RUST_X25519, RE_RUST_X448, RE_RUST_OPENSSL_RSA, RE_RUST_OPENSSL_EC, RE_RUST_OPENSSL_DSA, RE_RUST_OPENSSL_DH, RE_RUST_RING_X25519, RE_RUST_BARE_X25519, RE_RUST_BARE_SIGNINGKEY, RE_RUST_JWT_ALG, RE_RUST_TLS_ACCEPT_INVALID, RE_RUST_TLS_DANGEROUS, RULE_RUST_RSA, RULE_RUST_ECDSA, RULE_RUST_ECDH, RULE_RUST_ED25519, RULE_RUST_X25519, RULE_RUST_X448, RULE_RUST_OPENSSL_RSA, RULE_RUST_OPENSSL_EC, RULE_RUST_OPENSSL_DSA, RULE_RUST_OPENSSL_DH, RULE_RUST_RING_X25519, RULE_RUST_BARE_X25519, RULE_RUST_BARE_SIGNINGKEY, RULE_RUST_JWT_ALGORITHM, RULE_RUST_TLS_ACCEPT_INVALID, RULE_RUST_TLS_DANGEROUS, RUST_ALIASABLE, rustDetector;
 var init_rust = __esm({
   "../core/dist/detectors/rust.js"() {
     "use strict";
+    init_comments();
     init_detect_utils();
     init_cwe();
     RE_RUST_RSA = /\b(?:RsaPrivateKey|RsaPublicKey|RsaKeyPair)::/g;
@@ -4450,7 +3101,8 @@ var init_rust = __esm({
       appliesTo: (f) => hasExtension(f, RUST_EXTENSIONS),
       detect({ file, content }) {
         const findings = [];
-        const add = (re, rule2) => eachMatch(re, content, (m) => findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
+        const isCode = codePosition(file, content);
+        const add = (re, rule2) => eachMatch(re, content, (m) => isCode(m.index) && findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
         add(RE_RUST_RSA, RULE_RUST_RSA);
         add(RE_RUST_ECDSA, RULE_RUST_ECDSA);
         add(RE_RUST_ECDH, RULE_RUST_ECDH);
@@ -4471,10 +3123,16 @@ var init_rust = __esm({
         });
         add(RE_RUST_TLS_ACCEPT_INVALID, RULE_RUST_TLS_ACCEPT_INVALID);
         add(RE_RUST_TLS_DANGEROUS, RULE_RUST_TLS_DANGEROUS);
-        for (const { alias, rule: rule2 } of collectRustTypeAliases(content)) {
-          const a = escapeRustRe(alias);
-          add(new RegExp(`\\b${a}::(?:new|random|random_from_rng|generate|from_bytes)\\s*\\(`, "g"), rule2);
+        const { aliases, ring, secp } = rustBindings(content, isCode);
+        if (aliases.size || ring.size) {
+          eachMatch(/(?<![:\w])(\w+)::(new|random|random_from_rng|generate|from_bytes)\s*\(\s*(?:&\s*(ECDH_P256|ECDH_P384)\b)?/g, content, (m) => {
+            const rule2 = ring.has(m[1]) && m[2] === "generate" && m[3] ? RULE_RUST_ECDH : aliases.get(m[1]);
+            if (rule2 && isCode(m.index))
+              findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
+          });
         }
+        if (secp)
+          add(/\.\s*(?:sign|verify)_ecdsa\s*\(/g, RULE_RUST_ECDSA);
         return findings;
       }
     };
@@ -4482,10 +3140,49 @@ var init_rust = __esm({
 });
 
 // ../core/dist/detectors/ruby.js
-var RE_RB_RSA, RE_RB_EC, RE_RB_DSA, RE_RB_DH, RE_RB_RSA_CRYPT, RE_RB_DH_AGREE, RE_RB_PKEY_READ, RE_RB_ED25519, RE_RB_ED25519_GEM, RE_RB_RBNACL, RE_RB_TLS_VERIFY_NONE, RULE_RB_RSA, RULE_RB_EC, RULE_RB_DSA, RULE_RB_DH, RULE_RB_RSA_CRYPT, RULE_RB_DH_AGREE, RULE_RB_PKEY_READ, RULE_RB_ED25519, RULE_RB_ED25519_GEM, RULE_RB_RBNACL, RULE_RB_TLS_VERIFY_NONE, rubyDetector;
+function ecSignatures(content, isCode) {
+  const locals = /* @__PURE__ */ new Map();
+  const fields = /* @__PURE__ */ new Map();
+  const signing = /* @__PURE__ */ new Set();
+  const agreement = /* @__PURE__ */ new Set();
+  const calls = [];
+  const tokens = /\b(class|module|def)\s+|(?<![\w@.$])(@?[a-z_]\w*)\s*(?:=(?![=>~])\s*(OpenSSL::PKey::EC\.(?:new|generate)\s*\()?|\.\s*(sign|verify|derive|dh_compute_key)\s*\()/g;
+  for (const m of content.matchAll(tokens)) {
+    if (!isCode(m.index))
+      continue;
+    const [, scope, name, constructor, method] = m;
+    if (scope) {
+      locals.clear();
+      if (scope !== "def")
+        fields.clear();
+      continue;
+    }
+    const bindings = name.startsWith("@") ? fields : locals;
+    if (!method) {
+      if (constructor)
+        bindings.set(name, m.index + m[0].length - constructor.length);
+      else
+        bindings.delete(name);
+      continue;
+    }
+    const key = bindings.get(name);
+    if (key === void 0)
+      continue;
+    if (method === "sign" || method === "verify") {
+      signing.add(key);
+      calls.push(m);
+    } else
+      agreement.add(key);
+  }
+  for (const key of agreement)
+    signing.delete(key);
+  return { signing, calls };
+}
+var RE_RB_RSA, RE_RB_EC, RE_RB_DSA, RE_RB_DH, RE_RB_RSA_CRYPT, RE_RB_DH_AGREE, RE_RB_PKEY_READ, RE_RB_ED25519, RE_RB_ED25519_GEM, RE_RB_RBNACL, RE_RB_TLS_VERIFY_NONE, RULE_RB_RSA, RULE_RB_EC, RULE_RB_ECDSA, RULE_RB_DSA, RULE_RB_DH, RULE_RB_RSA_CRYPT, RULE_RB_DH_AGREE, RULE_RB_PKEY_READ, RULE_RB_ED25519, RULE_RB_ED25519_GEM, RULE_RB_RBNACL, RULE_RB_TLS_VERIFY_NONE, rubyDetector;
 var init_ruby = __esm({
   "../core/dist/detectors/ruby.js"() {
     "use strict";
+    init_comments();
     init_detect_utils();
     init_cwe();
     RE_RB_RSA = /\bOpenSSL::PKey::RSA\.(?:new|generate)\s*\(/g;
@@ -4523,6 +3220,19 @@ var init_ruby = __esm({
       cwe: CWE_BROKEN_CRYPTO,
       message: "Generates a classical EC key pair (Ruby/OpenSSL). EC keys feed BOTH ECDSA signatures and ECDH key agreement; the ECDH path is harvest-now-decrypt-later exposed.",
       remediation: "For key agreement: hybrid X25519MLKEM768 (ML-KEM-768). For signatures: ML-DSA-65 (FIPS 204)."
+    };
+    RULE_RB_ECDSA = {
+      id: "ruby-ecdsa",
+      title: "Ruby ECDSA signature",
+      description: "OpenSSL::PKey::EC signing or verification",
+      category: "signature",
+      severity: "high",
+      confidence: "medium",
+      algorithm: "ECDSA",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Uses an OpenSSL EC key for classical ECDSA signing or verification.",
+      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
     };
     RULE_RB_DSA = {
       id: "ruby-dsa",
@@ -4644,6 +3354,7 @@ var init_ruby = __esm({
       rules: [
         RULE_RB_RSA,
         RULE_RB_EC,
+        RULE_RB_ECDSA,
         RULE_RB_DSA,
         RULE_RB_DH,
         RULE_RB_RSA_CRYPT,
@@ -4659,7 +3370,24 @@ var init_ruby = __esm({
         const findings = [];
         const add = (re, rule2) => eachMatch(re, content, (m) => findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
         add(RE_RB_RSA, RULE_RB_RSA);
-        add(RE_RB_EC, RULE_RB_EC);
+        if (content.includes("OpenSSL::PKey::EC.")) {
+          const isCode = codePosition(file, content);
+          const { signing, calls } = ecSignatures(content, isCode);
+          eachMatch(RE_RB_EC, content, (m) => {
+            if (!isCode(m.index))
+              return;
+            const rule2 = signing.has(m.index) ? RULE_RB_ECDSA : RULE_RB_EC;
+            findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
+          });
+          for (const m of calls) {
+            findings.push(findingFromRule(RULE_RB_ECDSA, {
+              file,
+              content,
+              index: m.index,
+              matchLength: m[0].length
+            }));
+          }
+        }
         add(RE_RB_DSA, RULE_RB_DSA);
         add(RE_RB_DH, RULE_RB_DH);
         add(RE_RB_RSA_CRYPT, RULE_RB_RSA_CRYPT);
@@ -6060,6 +4788,8 @@ function hasBase64Body(content, from) {
   if (/^[ \t]*[A-Za-z0-9+/]{24,}={0,2}[ \t]*$/m.test(window))
     return true;
   if (/\\n[A-Za-z0-9+/]{24,}/.test(window))
+    return true;
+  if (/^\\n"\s*"[A-Za-z0-9+/]{24,}/.test(window))
     return true;
   const end = window.search(/-----END [A-Z0-9 ]+-----/);
   return end >= 0 && !window.slice(0, end).includes('"');
@@ -8244,12 +6974,12 @@ var init_pqc_parameter = __esm({
         const claimPresent = RE_STANDARD_CLAIM.test(content);
         for (const re of PRESTANDARD_RES) {
           eachMatch(re, scan2, (m) => {
-            const id = m[0];
-            findings.push(findingFromRule(RULE_PRESTANDARD, { file, content, index: m.index, matchLength: id.length }, {
+            const id2 = m[0];
+            findings.push(findingFromRule(RULE_PRESTANDARD, { file, content, index: m.index, matchLength: id2.length }, {
               // A co-located FIPS-203/ML-KEM/NIST claim is the strong signal that
               // pre-standard Kyber is being passed off as the standard.
               confidence: claimPresent ? "high" : "low",
-              message: `Uses pre-standard round-3 Kyber (${id}); not FIPS 203 ML-KEM${claimPresent ? " despite a FIPS-203/ML-KEM/NIST claim in the same file" : ""}. Migrate to a FIPS 203 ML-KEM implementation.`
+              message: `Uses pre-standard round-3 Kyber (${id2}); not FIPS 203 ML-KEM${claimPresent ? " despite a FIPS-203/ML-KEM/NIST claim in the same file" : ""}. Migrate to a FIPS 203 ML-KEM implementation.`
             }));
           });
         }
@@ -9026,9 +7756,9 @@ var init_vault = __esm({
 });
 
 // ../core/dist/detectors/keystore.js
-function baseRule(id, title, message) {
+function baseRule(id2, title, message) {
   return {
-    id,
+    id: id2,
     title,
     description: message,
     category: "certificate",
@@ -9050,13 +7780,13 @@ function magic(content, ...bytes) {
   }
   return true;
 }
-var KEYSTORE_EXTENSIONS2, RULE_JKS, RULE_JCEKS, RULE_PKCS12, RULE_BKS, keystoreDetector;
+var KEYSTORE_EXTENSIONS, RULE_JKS, RULE_JCEKS, RULE_PKCS12, RULE_BKS, keystoreDetector;
 var init_keystore = __esm({
   "../core/dist/detectors/keystore.js"() {
     "use strict";
     init_detect_utils();
     init_cwe();
-    KEYSTORE_EXTENSIONS2 = [
+    KEYSTORE_EXTENSIONS = [
       ".jks",
       ".keystore",
       ".jceks",
@@ -9074,7 +7804,7 @@ var init_keystore = __esm({
       scope: "config",
       language: "any",
       rules: [RULE_JKS, RULE_JCEKS, RULE_PKCS12, RULE_BKS],
-      appliesTo: (f) => hasExtension(f, KEYSTORE_EXTENSIONS2),
+      appliesTo: (f) => hasExtension(f, KEYSTORE_EXTENSIONS),
       detect({ file, content }) {
         const at = { file, content, index: 0, matchLength: 4 };
         if (magic(content, 254, 237, 254, 237))
@@ -9122,8 +7852,8 @@ function firstPacket(content) {
   const bodyOffset = lt === 0 ? 2 : lt === 1 ? 3 : lt === 2 ? 5 : 1;
   return { tag, bodyOffset };
 }
-function algo(id) {
-  switch (id) {
+function algo(id2) {
+  switch (id2) {
     case 1:
     case 2:
     case 3:
@@ -9182,9 +7912,9 @@ function pkeskAlgo(content, bodyOffset) {
     return void 0;
   return content.charCodeAt(algoOffset);
 }
-function rule(id, title, message, opts) {
+function rule(id2, title, message, opts) {
   return {
-    id,
+    id: id2,
     title,
     description: message,
     category: "certificate",
@@ -9230,20 +7960,20 @@ var init_openpgp = __esm({
           return [];
         const { tag, bodyOffset } = pkt;
         if (tag === TAG_SECRET_KEY || tag === TAG_SECRET_SUBKEY) {
-          const id = keyPacketAlgo(content, bodyOffset);
-          const a = id !== void 0 ? algo(id) : void 0;
+          const id2 = keyPacketAlgo(content, bodyOffset);
+          const a = id2 !== void 0 ? algo(id2) : void 0;
           return [
             findingFromRule(RULE_SECRET, at, a ? { algorithm: a.family, hndl: a.hndl } : void 0)
           ];
         }
         if (tag === TAG_PUBLIC_KEY || tag === TAG_PUBLIC_SUBKEY) {
-          const id = keyPacketAlgo(content, bodyOffset);
-          const a = id !== void 0 ? algo(id) : void 0;
+          const id2 = keyPacketAlgo(content, bodyOffset);
+          const a = id2 !== void 0 ? algo(id2) : void 0;
           return [findingFromRule(RULE_PUBLIC, at, a ? { algorithm: a.family } : void 0)];
         }
         if (tag === TAG_PKESK) {
-          const id = pkeskAlgo(content, bodyOffset);
-          const a = id !== void 0 ? algo(id) : void 0;
+          const id2 = pkeskAlgo(content, bodyOffset);
+          const a = id2 !== void 0 ? algo(id2) : void 0;
           return [findingFromRule(RULE_PKESK, at, a ? { algorithm: a.family } : void 0)];
         }
         return [];
@@ -9466,16 +8196,16 @@ var init_registry = __esm({
         return this;
       }
       /** Look up a detector by its id (exact, not prefix). */
-      get(id) {
-        return this.byId.get(id);
+      get(id2) {
+        return this.byId.get(id2);
       }
       /** True if a detector with this id is registered. */
-      has(id) {
-        return this.byId.has(id);
+      has(id2) {
+        return this.byId.has(id2);
       }
       /** All registered detectors, in registration order. */
       all() {
-        return this.order.map((id) => this.byId.get(id));
+        return this.order.map((id2) => this.byId.get(id2));
       }
       /**
        * The flattened rule catalog: every {@link RuleMeta} declared by every
@@ -9566,9 +8296,1906 @@ var init_registry = __esm({
   }
 });
 
+// ../core/dist/dependencies.js
+function normalizeName(ecosystem, name) {
+  const n = name.trim();
+  if (ecosystem === "pypi")
+    return n.toLowerCase().replace(/[-_.]+/g, "-");
+  if (ecosystem === "npm" || ecosystem === "go")
+    return n;
+  return n.toLowerCase();
+}
+function multiFamilyRemediation(algorithms) {
+  let needsKem = false;
+  let needsSig = false;
+  let needsReview = false;
+  for (const a of algorithms) {
+    if (isConfidentialityFamily(a))
+      needsKem = true;
+    if (isSignatureFamily(a))
+      needsSig = true;
+    if (a === "unknown")
+      needsReview = true;
+  }
+  const parts = [];
+  if (needsKem)
+    parts.push("ML-KEM-768 (FIPS 203, hybrid X25519MLKEM768) for key exchange/encryption");
+  if (needsSig)
+    parts.push("ML-DSA-65 (FIPS 204) for signatures");
+  if (needsReview && parts.length === 0)
+    parts.push(remediationText("unknown"));
+  return parts.join("; ");
+}
+function manifestEcosystem(file) {
+  const base = (file.split("/").pop() ?? file).toLowerCase();
+  if (base === "package.json" || base === "package-lock.json" || base === "npm-shrinkwrap.json" || base === "yarn.lock" || base === "pnpm-lock.yaml") {
+    return "npm";
+  }
+  if (base === "requirements.txt" || /^requirements[\w.-]*\.txt$/.test(base))
+    return "pypi";
+  if (base === "pyproject.toml" || base === "pipfile")
+    return "pypi";
+  if (base === "cargo.toml")
+    return "cargo";
+  if (base === "go.mod")
+    return "go";
+  if (base === "pom.xml" || base === "build.gradle" || base === "build.gradle.kts")
+    return "maven";
+  if (base === "gemfile" || base.endsWith(".gemspec"))
+    return "rubygems";
+  if (base === "packages.config" || base === "directory.packages.props" || base.endsWith(".csproj"))
+    return "nuget";
+  if (base === "composer.json" || base === "composer.lock")
+    return "composer";
+  return null;
+}
+function isManifestFile(file) {
+  return manifestEcosystem(file) !== null;
+}
+function candidateNames(ecosystem, content) {
+  const names = [];
+  const lines = content.split("\n");
+  switch (ecosystem) {
+    case "pypi": {
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#") || line.startsWith("-"))
+          continue;
+        const lead = /^["']?([A-Za-z][A-Za-z0-9._-]+)/.exec(line);
+        if (lead)
+          names.push(lead[1]);
+        for (const m of line.matchAll(/["']([A-Za-z][A-Za-z0-9._-]+)/g))
+          names.push(m[1]);
+      }
+      break;
+    }
+    case "cargo": {
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#"))
+          continue;
+        const key = /^([A-Za-z0-9][A-Za-z0-9_-]+)\s*=/.exec(line);
+        if (key)
+          names.push(key[1]);
+        const table = /^\[[\w.-]*dependencies\.([A-Za-z0-9][A-Za-z0-9_-]+)\]/.exec(line);
+        if (table)
+          names.push(table[1]);
+      }
+      break;
+    }
+    case "go": {
+      for (const m of content.matchAll(/(?:^|\s)([a-z0-9][\w.\-/]+)\s+v\d/gm))
+        names.push(m[1]);
+      break;
+    }
+    case "maven": {
+      for (const m of content.matchAll(/<artifactId>\s*([\w.-]+)\s*<\/artifactId>/g)) {
+        names.push(m[1]);
+      }
+      for (const m of content.matchAll(/["']([\w.-]+):([\w.-]+):[\w.$-]+["']/g))
+        names.push(m[2]);
+      break;
+    }
+    case "rubygems": {
+      for (const m of content.matchAll(/\bgem\s+["']([\w.-]+)["']/g))
+        names.push(m[1]);
+      for (const m of content.matchAll(/add(?:_runtime|_development)?_dependency\s+["']([\w.-]+)["']/g)) {
+        names.push(m[1]);
+      }
+      break;
+    }
+    case "nuget": {
+      for (const m of content.matchAll(/<PackageReference\b[^>]*\bInclude\s*=\s*"([^"]+)"/gi)) {
+        names.push(m[1]);
+      }
+      for (const m of content.matchAll(/<package\b[^>]*\bid\s*=\s*"([^"]+)"/gi)) {
+        names.push(m[1]);
+      }
+      break;
+    }
+    case "composer": {
+      for (const m of content.matchAll(/["']([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)["']/gi)) {
+        names.push(m[1]);
+      }
+      break;
+    }
+    case "npm":
+      break;
+  }
+  return names;
+}
+function offsetOfName(content, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const m = new RegExp(`(?<![\\w./-])${escaped}(?![\\w-])`).exec(content);
+  return m ? m.index : 0;
+}
+function dependencyFinding(dep, file, content, index) {
+  const algorithm = dep.algorithms[0] ?? "unknown";
+  return makeFinding({
+    ruleId: "dep-vulnerable",
+    title: `Quantum-vulnerable dependency: ${dep.name}`,
+    category: "dependency",
+    severity: dep.severity,
+    confidence: "high",
+    algorithm,
+    // Confidentiality libs are HNDL-exposed; signature-only ones are not. An
+    // explicit `dep.hndl` wins (some packages list RSA/EC as a family but only
+    // ever sign — e.g. JWS/JWT libs — and signatures are not HNDL-exposed).
+    hndl: dep.hndl ?? dep.algorithms.some(isConfidentialityFamily),
+    cwe: CWE_BROKEN_CRYPTO,
+    message: `${dep.name} \u2014 ${dep.reason}`,
+    remediation: multiFamilyRemediation(dep.algorithms),
+    file,
+    content,
+    index
+  });
+}
+function offsetOfKey(content, name) {
+  const re = KEY_REGEX_BY_NAME.get(name);
+  if (!re)
+    return 0;
+  const m = re.exec(content);
+  return m ? m.index : 0;
+}
+function sortByTitle(findings) {
+  findings.sort((a, b) => a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
+  return findings;
+}
+function scanManifest(file, content) {
+  const ecosystem = manifestEcosystem(file);
+  if (!ecosystem)
+    return [];
+  const db = BY_ECOSYSTEM.get(ecosystem);
+  if (!db)
+    return [];
+  if (ecosystem === "npm") {
+    const base = (file.split("/").pop() ?? file).toLowerCase();
+    if (base === "yarn.lock" || base === "pnpm-lock.yaml") {
+      return scanNpmLockfile(content, file, db);
+    }
+    return scanNpmManifest(content, file, db);
+  }
+  const found = /* @__PURE__ */ new Map();
+  for (const raw of candidateNames(ecosystem, content)) {
+    const dep = db.get(normalizeName(ecosystem, raw));
+    if (dep)
+      found.set(dep.name, dep);
+  }
+  const findings = [];
+  for (const dep of found.values()) {
+    findings.push(dependencyFinding(dep, file, content, offsetOfName(content, dep.name)));
+  }
+  return sortByTitle(findings);
+}
+function npmAliasTarget(spec) {
+  if (!spec.startsWith("npm:"))
+    return null;
+  const rest = spec.slice(4);
+  const at = rest.lastIndexOf("@");
+  const name = at > 0 ? rest.slice(0, at) : rest;
+  return name || null;
+}
+function scanNpmManifest(content, file, db) {
+  let json;
+  try {
+    json = JSON.parse(content);
+  } catch {
+    return [];
+  }
+  if (json === null || typeof json !== "object")
+    return [];
+  const found = /* @__PURE__ */ new Set();
+  const obj = json;
+  const add = (name) => {
+    if (db.has(name))
+      found.add(name);
+  };
+  const walkDepTree = (deps, depth) => {
+    if (depth > NPM_TREE_MAX_DEPTH || deps === null || typeof deps !== "object")
+      return;
+    for (const [name, node] of Object.entries(deps)) {
+      add(name);
+      if (typeof node === "string") {
+        const aliased = npmAliasTarget(node);
+        if (aliased)
+          add(aliased);
+      } else if (node !== null && typeof node === "object") {
+        const rec = node;
+        if (typeof rec.version === "string") {
+          const aliased = npmAliasTarget(rec.version);
+          if (aliased)
+            add(aliased);
+        }
+        walkDepTree(rec.dependencies, depth + 1);
+      }
+    }
+  };
+  walkDepTree(obj.dependencies, 0);
+  walkDepTree(obj.devDependencies, 0);
+  walkDepTree(obj.peerDependencies, 0);
+  walkDepTree(obj.optionalDependencies, 0);
+  const packages = obj.packages;
+  if (packages !== null && typeof packages === "object") {
+    for (const [key, entry] of Object.entries(packages)) {
+      if (!key)
+        continue;
+      const marker = "node_modules/";
+      const idx = key.lastIndexOf(marker);
+      add(idx >= 0 ? key.slice(idx + marker.length) : key);
+      if (entry !== null && typeof entry === "object") {
+        const realName = entry.name;
+        if (typeof realName === "string")
+          add(realName);
+      }
+    }
+  }
+  const findings = [];
+  for (const name of found) {
+    const dep = db.get(name);
+    if (!dep)
+      continue;
+    findings.push(dependencyFinding(dep, file, content, offsetOfKey(content, name)));
+  }
+  return sortByTitle(findings);
+}
+function npmLockfileCandidates(content) {
+  const names = /* @__PURE__ */ new Set();
+  const at = /(?:^|[\s,"'/])((?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*)@/gm;
+  let m;
+  while ((m = at.exec(content)) !== null)
+    names.add(m[1].toLowerCase());
+  const slash = /(?:^|\s)\/((?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*)\/\d/gm;
+  while ((m = slash.exec(content)) !== null)
+    names.add(m[1].toLowerCase());
+  return [...names];
+}
+function scanNpmLockfile(content, file, db) {
+  const found = /* @__PURE__ */ new Map();
+  for (const name of npmLockfileCandidates(content)) {
+    const dep = db.get(name);
+    if (dep)
+      found.set(dep.name, dep);
+  }
+  const findings = [];
+  for (const dep of found.values()) {
+    findings.push(dependencyFinding(dep, file, content, offsetOfName(content, dep.name)));
+  }
+  return sortByTitle(findings);
+}
+var DEP_VULNERABLE_RULE, vulnerableDependencies, BY_ECOSYSTEM, KEY_REGEX_BY_NAME, NPM_TREE_MAX_DEPTH;
+var init_dependencies = __esm({
+  "../core/dist/dependencies.js"() {
+    "use strict";
+    init_detect_utils();
+    init_remediation();
+    init_cwe();
+    DEP_VULNERABLE_RULE = {
+      id: "dep-vulnerable",
+      title: "Quantum-vulnerable dependency",
+      category: "dependency",
+      // Representative default; each SARIF result carries its own per-package level.
+      severity: "high",
+      confidence: "high",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "A dependency implements classical public-key cryptography that is broken by quantum computers. Replace or upgrade it to a post-quantum alternative.",
+      remediation: "Move to a post-quantum alternative \u2014 ML-KEM-768 (FIPS 203) for key exchange/encryption and ML-DSA-65 (FIPS 204) for signatures, ideally via a hybrid.",
+      description: "Flags packages in a dependency manifest known to implement quantum-vulnerable public-key cryptography (RSA, ECDH/ECDSA, DH, EdDSA, \u2026)."
+    };
+    vulnerableDependencies = [
+      {
+        name: "node-forge",
+        ecosystem: "npm",
+        reason: "Pure-JS implementation of RSA, RSA-OAEP, and X.509 PKI.",
+        algorithms: ["RSA"],
+        severity: "high"
+      },
+      {
+        name: "elliptic",
+        ecosystem: "npm",
+        reason: "Elliptic-curve ECDSA/ECDH (secp256k1, p256, ed25519).",
+        algorithms: ["ECDSA", "ECDH", "EdDSA"],
+        severity: "high"
+      },
+      {
+        name: "jsrsasign",
+        ecosystem: "npm",
+        reason: "RSA/ECDSA/DSA signing, JWT, and X.509 in pure JS.",
+        algorithms: ["RSA", "ECDSA", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "node-rsa",
+        ecosystem: "npm",
+        reason: "Classical RSA encryption and signing.",
+        algorithms: ["RSA"],
+        severity: "high"
+      },
+      {
+        name: "ursa",
+        ecosystem: "npm",
+        reason: "OpenSSL-backed RSA encryption and signing bindings.",
+        algorithms: ["RSA"],
+        severity: "high"
+      },
+      {
+        name: "sshpk",
+        ecosystem: "npm",
+        reason: "Parses/handles SSH and PEM keys (RSA, ECDSA, Ed25519, DSA).",
+        algorithms: ["RSA", "ECDSA", "EdDSA", "DSA"],
+        severity: "medium"
+      },
+      {
+        name: "jsonwebtoken",
+        ecosystem: "npm",
+        reason: "JWTs commonly signed with RS256/ES256 (classical RSA/ECDSA).",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "high",
+        hndl: false
+      },
+      {
+        name: "jose",
+        ecosystem: "npm",
+        reason: "JWS/JWE with classical RSA-OAEP, RSA-PSS, ECDH-ES and ECDSA.",
+        algorithms: ["RSA", "ECDH", "ECDSA", "EdDSA"],
+        severity: "high"
+      },
+      {
+        name: "jws",
+        ecosystem: "npm",
+        reason: "JSON Web Signatures using classical RS/ES algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "high",
+        hndl: false
+      },
+      {
+        name: "eccrypto",
+        ecosystem: "npm",
+        reason: "ECIES (ECDH-based) encryption and ECDSA signatures.",
+        algorithms: ["ECIES", "ECDH", "ECDSA"],
+        severity: "high"
+      },
+      {
+        name: "secp256k1",
+        ecosystem: "npm",
+        reason: "secp256k1 ECDSA/ECDH bindings (blockchain keys).",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "high"
+      },
+      {
+        name: "tweetnacl",
+        ecosystem: "npm",
+        reason: "X25519 key exchange and Ed25519 signatures (modern but classical).",
+        algorithms: ["X25519", "EdDSA"],
+        severity: "low"
+      },
+      {
+        name: "ed25519",
+        ecosystem: "npm",
+        reason: "Ed25519 signatures (classical).",
+        algorithms: ["EdDSA"],
+        severity: "low"
+      },
+      {
+        name: "@noble/curves",
+        ecosystem: "npm",
+        reason: "Audited classical curves: ECDSA, ECDH, Ed25519, X25519, secp256k1.",
+        algorithms: ["ECDSA", "ECDH", "EdDSA", "X25519"],
+        severity: "medium"
+      },
+      {
+        name: "@noble/secp256k1",
+        ecosystem: "npm",
+        reason: "secp256k1 ECDSA/ECDH (classical).",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "@noble/ed25519",
+        ecosystem: "npm",
+        reason: "Ed25519 signatures and X25519 key exchange (classical).",
+        algorithms: ["EdDSA", "X25519"],
+        severity: "low"
+      },
+      {
+        name: "paseto",
+        ecosystem: "npm",
+        reason: "PASETO public tokens signed with classical Ed25519 (v2/v4) or RSA.",
+        algorithms: ["EdDSA", "RSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "bcrypto",
+        ecosystem: "npm",
+        reason: "Broad classical crypto suite: RSA, ECDSA, ECDH, Ed25519, DSA.",
+        algorithms: ["RSA", "ECDSA", "ECDH", "EdDSA", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "ecpair",
+        ecosystem: "npm",
+        reason: "secp256k1 ECDSA key pairs for Bitcoin.",
+        algorithms: ["ECDSA"],
+        severity: "medium"
+      },
+      {
+        name: "keypair",
+        ecosystem: "npm",
+        reason: "Pure-JS RSA key pair generation.",
+        algorithms: ["RSA"],
+        severity: "high"
+      },
+      {
+        name: "ethers",
+        ecosystem: "npm",
+        reason: "Ethereum library built on secp256k1 ECDSA signing and key derivation.",
+        algorithms: ["ECDSA"],
+        severity: "high"
+      },
+      {
+        name: "web3",
+        ecosystem: "npm",
+        reason: "Ethereum library using secp256k1 ECDSA for accounts and signing.",
+        algorithms: ["ECDSA"],
+        severity: "high"
+      },
+      {
+        name: "bitcoinjs-lib",
+        ecosystem: "npm",
+        reason: "Bitcoin library built on secp256k1 ECDSA/Schnorr keys and signatures.",
+        algorithms: ["ECDSA"],
+        severity: "high"
+      },
+      {
+        name: "ethereumjs-util",
+        ecosystem: "npm",
+        reason: "secp256k1 ECDSA utilities for Ethereum keys and signatures.",
+        algorithms: ["ECDSA"],
+        severity: "medium"
+      },
+      {
+        name: "openpgp",
+        ecosystem: "npm",
+        reason: "OpenPGP.js: RSA, ECDSA, ECDH, and EdDSA public-key crypto.",
+        algorithms: ["RSA", "ECDSA", "ECDH", "EdDSA"],
+        severity: "high"
+      },
+      {
+        name: "node-jose",
+        ecosystem: "npm",
+        reason: "JOSE (JWS/JWE/JWK) with classical RSA and EC algorithms.",
+        algorithms: ["RSA", "ECDSA", "ECDH"],
+        severity: "high"
+      },
+      {
+        name: "jwa",
+        ecosystem: "npm",
+        reason: "JSON Web Algorithms: RSA (RS/PS) and EC (ES) signatures.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "jwk-to-pem",
+        ecosystem: "npm",
+        reason: "Converts RSA/EC JWKs to PEM \u2014 classical public keys.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium"
+      },
+      {
+        name: "fast-jwt",
+        ecosystem: "npm",
+        reason: "JWT signing/verification with classical RS/PS/ES algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "ssh2",
+        ecosystem: "npm",
+        reason: "SSH client/server using classical RSA/ECDSA/Ed25519 host and user keys.",
+        algorithms: ["RSA", "ECDSA", "EdDSA"],
+        severity: "high"
+      },
+      {
+        name: "@peculiar/x509",
+        ecosystem: "npm",
+        reason: "X.509 certificate library over classical RSA/EC keys.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium"
+      },
+      {
+        name: "pkijs",
+        ecosystem: "npm",
+        reason: "PKI (X.509/CMS) built on classical RSA and EC public-key crypto.",
+        algorithms: ["RSA", "ECDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "http-signature",
+        ecosystem: "npm",
+        reason: "HTTP request signing with classical RSA/ECDSA keys.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "libsodium-wrappers",
+        ecosystem: "npm",
+        reason: "libsodium: Ed25519 signatures and X25519 key exchange (classical).",
+        algorithms: ["EdDSA", "X25519"],
+        severity: "medium"
+      },
+      {
+        name: "ecdsa-sig-formatter",
+        ecosystem: "npm",
+        reason: "Formats ECDSA signatures \u2014 a marker of classical EC signing.",
+        algorithms: ["ECDSA"],
+        severity: "low"
+      },
+      // --- PyPI (Python) ---
+      {
+        name: "pycryptodome",
+        ecosystem: "pypi",
+        reason: "RSA / ECC / DSA public-key crypto for Python.",
+        algorithms: ["RSA", "ECDSA", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "pycrypto",
+        ecosystem: "pypi",
+        reason: "Abandoned/unmaintained crypto library \u2014 classical RSA/DSA/ElGamal.",
+        algorithms: ["RSA", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "jwcrypto",
+        ecosystem: "pypi",
+        reason: "JWK / JWS / JWE with classical RS*/ES* and ECDH-ES key agreement.",
+        algorithms: ["RSA", "ECDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "authlib",
+        ecosystem: "pypi",
+        reason: "OAuth / OIDC / JOSE stack using classical RS*/ES* JWT signing.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "pycryptodomex",
+        ecosystem: "pypi",
+        reason: "RSA / ECC / DSA public-key crypto (the `Cryptodome` namespace).",
+        algorithms: ["RSA", "ECDSA", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "rsa",
+        ecosystem: "pypi",
+        reason: "Pure-Python RSA encryption and signing.",
+        algorithms: ["RSA"],
+        severity: "high"
+      },
+      {
+        name: "ecdsa",
+        ecosystem: "pypi",
+        reason: "Pure-Python ECDSA/ECDH over NIST + secp256k1 curves.",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "high"
+      },
+      {
+        name: "cryptography",
+        ecosystem: "pypi",
+        reason: "General crypto library exposing classical RSA/EC/DH/DSA (also symmetric/PQC).",
+        algorithms: ["RSA", "ECDH", "ECDSA", "DSA"],
+        severity: "medium"
+      },
+      {
+        name: "pyjwt",
+        ecosystem: "pypi",
+        reason: "JWT signing with classical RS*/ES* algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "python-jose",
+        ecosystem: "pypi",
+        reason: "JOSE/JWT with classical RSA/ECDSA algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium"
+      },
+      {
+        name: "paramiko",
+        ecosystem: "pypi",
+        reason: "SSH client/server with classical RSA/ECDSA/Ed25519/DSA host + user keys.",
+        algorithms: ["RSA", "ECDSA", "EdDSA", "DSA"],
+        severity: "medium"
+      },
+      {
+        name: "pyopenssl",
+        ecosystem: "pypi",
+        reason: "OpenSSL bindings for classical RSA/EC X.509 + TLS.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium"
+      },
+      {
+        name: "pynacl",
+        ecosystem: "pypi",
+        reason: "libsodium bindings \u2014 X25519 key agreement and Ed25519 signatures (modern but classical).",
+        algorithms: ["X25519", "EdDSA"],
+        severity: "low"
+      },
+      {
+        name: "tink",
+        ecosystem: "pypi",
+        reason: "Google Tink (Python) \u2014 classical RSA/ECDSA/Ed25519 signatures and ECIES hybrid encryption.",
+        algorithms: ["RSA", "ECDSA", "EdDSA", "ECIES"],
+        severity: "high"
+      },
+      // --- crates.io (Rust) ---
+      {
+        name: "rsa",
+        ecosystem: "cargo",
+        reason: "Pure-Rust RSA encryption and signing.",
+        algorithms: ["RSA"],
+        severity: "high"
+      },
+      {
+        name: "ring",
+        ecosystem: "cargo",
+        reason: "RSA / ECDSA / Ed25519 / ECDH primitives.",
+        algorithms: ["RSA", "ECDSA", "EdDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "openssl",
+        ecosystem: "cargo",
+        reason: "OpenSSL bindings for classical RSA/EC crypto.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium"
+      },
+      {
+        name: "p256",
+        ecosystem: "cargo",
+        reason: "NIST P-256 ECDSA signatures and ECDH key agreement.",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "high"
+      },
+      {
+        name: "p384",
+        ecosystem: "cargo",
+        reason: "NIST P-384 ECDSA signatures and ECDH key agreement.",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "high"
+      },
+      {
+        name: "k256",
+        ecosystem: "cargo",
+        reason: "secp256k1 ECDSA signatures and ECDH key agreement.",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "high"
+      },
+      {
+        name: "secp256k1",
+        ecosystem: "cargo",
+        reason: "libsecp256k1 bindings (blockchain) \u2014 classical ECDSA + ECDH.",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "high"
+      },
+      {
+        name: "ed25519-dalek",
+        ecosystem: "cargo",
+        reason: "Ed25519 signatures (modern but classical).",
+        algorithms: ["EdDSA"],
+        severity: "low"
+      },
+      {
+        name: "x25519-dalek",
+        ecosystem: "cargo",
+        reason: "X25519 key agreement (modern but classical).",
+        algorithms: ["X25519"],
+        severity: "low"
+      },
+      // --- Go modules ---
+      {
+        name: "golang.org/x/crypto",
+        ecosystem: "go",
+        reason: "SSH, OpenPGP, and classical curve helpers on top of the Go stdlib.",
+        algorithms: ["RSA", "ECDSA", "EdDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "github.com/golang-jwt/jwt/v5",
+        ecosystem: "go",
+        reason: "golang-jwt \u2014 classical RS*/PS*/ES* JWT algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "github.com/golang-jwt/jwt/v4",
+        ecosystem: "go",
+        reason: "golang-jwt (v4) \u2014 classical RS*/PS*/ES* JWT algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "github.com/go-jose/go-jose/v4",
+        ecosystem: "go",
+        reason: "go-jose \u2014 classical JOSE (RSA/ECDSA signatures, ECDH-ES key agreement).",
+        algorithms: ["RSA", "ECDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "github.com/cloudflare/circl",
+        ecosystem: "go",
+        reason: "Cloudflare CIRCL \u2014 classical ECDH/EdDSA curves (X25519, X448, Ed25519, P-256); also ships PQC (ML-KEM/ML-DSA + hybrids), so migrate the classical *usage*, not the package.",
+        algorithms: ["ECDH", "EdDSA"],
+        severity: "medium"
+      },
+      {
+        name: "github.com/decred/dcrd/dcrec/secp256k1/v4",
+        ecosystem: "go",
+        reason: "decred secp256k1 \u2014 classical ECDSA/ECDH on the secp256k1 curve (blockchain keys).",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "github.com/tink-crypto/tink-go/v2",
+        ecosystem: "go",
+        reason: "Google Tink (Go) \u2014 classical RSA/ECDSA/Ed25519 signatures and ECIES hybrid encryption.",
+        algorithms: ["RSA", "ECDSA", "EdDSA", "ECIES"],
+        severity: "high"
+      },
+      {
+        name: "github.com/google/tink/go",
+        ecosystem: "go",
+        reason: "Google Tink (legacy Go module) \u2014 classical RSA/ECDSA/Ed25519 and ECIES hybrid.",
+        algorithms: ["RSA", "ECDSA", "EdDSA", "ECIES"],
+        severity: "high"
+      },
+      // --- Maven (Java) ---
+      {
+        name: "bcprov-jdk18on",
+        ecosystem: "maven",
+        reason: "BouncyCastle provider \u2014 full classical RSA/ECDSA/ECDH/DSA suite.",
+        algorithms: ["RSA", "ECDSA", "ECDH", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "bcprov-jdk15on",
+        ecosystem: "maven",
+        reason: "BouncyCastle provider (JDK 1.5+) \u2014 classical RSA/ECDSA/ECDH/DSA.",
+        algorithms: ["RSA", "ECDSA", "ECDH", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "bcpkix-jdk18on",
+        ecosystem: "maven",
+        reason: "BouncyCastle PKIX \u2014 classical X.509 / CMS with RSA/ECDSA.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium"
+      },
+      {
+        name: "java-jwt",
+        ecosystem: "maven",
+        reason: "Auth0 JWT with classical RS*/ES* algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "nimbus-jose-jwt",
+        ecosystem: "maven",
+        reason: "Nimbus JOSE+JWT \u2014 classical RS*/PS*/ES* JWS and RSA/ECDH-ES JWE.",
+        algorithms: ["RSA", "ECDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "jjwt-api",
+        ecosystem: "maven",
+        reason: "JJWT (io.jsonwebtoken) \u2014 classical RS*/ES* JWT signing.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "tink",
+        ecosystem: "maven",
+        reason: "Google Tink (com.google.crypto.tink) \u2014 classical RSA/ECDSA/Ed25519 signatures and ECIES hybrid encryption.",
+        algorithms: ["RSA", "ECDSA", "EdDSA", "ECIES"],
+        severity: "high"
+      },
+      // --- RubyGems ---
+      {
+        name: "jwt",
+        ecosystem: "rubygems",
+        reason: "Ruby JWT with classical RS*/ES* algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "net-ssh",
+        ecosystem: "rubygems",
+        reason: "Ruby SSH client \u2014 classical host/user keys (RSA/ECDSA/Ed25519) and ECDH/DH key exchange.",
+        algorithms: ["RSA", "ECDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "rbnacl",
+        ecosystem: "rubygems",
+        reason: "libsodium bindings \u2014 X25519 key agreement and Ed25519 signatures.",
+        algorithms: ["X25519", "EdDSA"],
+        severity: "low"
+      },
+      {
+        name: "ed25519",
+        ecosystem: "rubygems",
+        reason: "Ed25519 signatures (modern but classical).",
+        algorithms: ["EdDSA"],
+        severity: "low"
+      },
+      // --- NuGet (.NET) ---
+      {
+        name: "BouncyCastle.Cryptography",
+        ecosystem: "nuget",
+        reason: "BouncyCastle for .NET \u2014 full classical RSA/ECDSA/ECDH/DSA suite.",
+        algorithms: ["RSA", "ECDSA", "ECDH", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "Portable.BouncyCastle",
+        ecosystem: "nuget",
+        reason: "Portable BouncyCastle for .NET \u2014 classical RSA/ECDSA/ECDH/DSA.",
+        algorithms: ["RSA", "ECDSA", "ECDH", "DSA"],
+        severity: "high"
+      },
+      {
+        name: "System.IdentityModel.Tokens.Jwt",
+        ecosystem: "nuget",
+        reason: "Microsoft JWT handler \u2014 classical RS*/ES* (RSA/ECDSA) signatures.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "Microsoft.IdentityModel.Tokens",
+        ecosystem: "nuget",
+        reason: "Microsoft IdentityModel token crypto \u2014 classical RSA/ECDSA keys.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      // --- Composer (PHP) ---
+      {
+        name: "phpseclib/phpseclib",
+        ecosystem: "composer",
+        reason: "Pure-PHP RSA / DSA / ECDSA / Diffie-Hellman public-key crypto and X.509.",
+        algorithms: ["RSA", "DSA", "ECDSA", "DH"],
+        severity: "high"
+      },
+      {
+        name: "paragonie/sodium_compat",
+        ecosystem: "composer",
+        reason: "Pure-PHP libsodium polyfill: X25519 key agreement and Ed25519 signatures.",
+        algorithms: ["X25519", "EdDSA"],
+        severity: "low"
+      },
+      {
+        name: "paragonie/halite",
+        ecosystem: "composer",
+        reason: "libsodium wrapper: X25519 key agreement and Ed25519 signatures.",
+        algorithms: ["X25519", "EdDSA"],
+        severity: "low"
+      },
+      {
+        name: "paragonie/paseto",
+        ecosystem: "composer",
+        reason: "PASETO public tokens signed with classical Ed25519 (v2/v4) or RSA.",
+        algorithms: ["EdDSA", "RSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "firebase/php-jwt",
+        ecosystem: "composer",
+        reason: "PHP JWT signing/verification with classical RS*/ES* algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "lcobucci/jwt",
+        ecosystem: "composer",
+        reason: "PHP JWT with classical RSA/ECDSA signature algorithms.",
+        algorithms: ["RSA", "ECDSA"],
+        severity: "medium",
+        hndl: false
+      },
+      {
+        name: "web-token/jwt-framework",
+        ecosystem: "composer",
+        reason: "JOSE (JWS/JWE) framework: classical RSA/ECDSA signatures and ECDH-ES key agreement.",
+        algorithms: ["RSA", "ECDSA", "ECDH"],
+        severity: "medium"
+      },
+      {
+        name: "mdanter/ecc",
+        ecosystem: "composer",
+        reason: "Pure-PHP elliptic-curve ECDSA signatures and ECDH key agreement.",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "high"
+      },
+      {
+        name: "simplito/elliptic-php",
+        ecosystem: "composer",
+        reason: "secp256k1 / NIST-curve ECDSA and ECDH in pure PHP (blockchain keys).",
+        algorithms: ["ECDSA", "ECDH"],
+        severity: "high"
+      }
+    ];
+    BY_ECOSYSTEM = (() => {
+      const m = /* @__PURE__ */ new Map();
+      for (const d of vulnerableDependencies) {
+        let em = m.get(d.ecosystem);
+        if (!em) {
+          em = /* @__PURE__ */ new Map();
+          m.set(d.ecosystem, em);
+        }
+        em.set(normalizeName(d.ecosystem, d.name), d);
+      }
+      return m;
+    })();
+    KEY_REGEX_BY_NAME = new Map(vulnerableDependencies.filter((d) => d.ecosystem === "npm").map((d) => {
+      const escaped = d.name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+      return [d.name, new RegExp(`"${escaped}"\\s*:`)];
+    }));
+    NPM_TREE_MAX_DEPTH = 64;
+  }
+});
+
+// ../core/dist/plugins.js
+function object(value, allowed) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Expected a detector pack object");
+  for (const key of Object.keys(value))
+    if (!allowed.includes(key))
+      throw new Error("Unknown detector pack property");
+  return value;
+}
+function text(value, field, limit = 300) {
+  if (typeof value !== "string" || !value.trim() || value.length > limit || /[\p{Cc}\p{Cf}]/u.test(value))
+    throw new Error(`Invalid detector pack ${field}`);
+  return value;
+}
+function id(value) {
+  if (typeof value !== "string" || !idPattern.test(value))
+    throw new Error("Invalid detector pack id");
+  return value;
+}
+function choice(value, values, field) {
+  if (!values.includes(value))
+    throw new Error(`Invalid detector pack ${field}`);
+  return value;
+}
+function parseRule(value) {
+  const rule2 = object(value, [
+    "id",
+    "title",
+    "message",
+    "severity",
+    "category",
+    "confidence",
+    "algorithm",
+    "hndl",
+    "remediation",
+    "match",
+    "mode",
+    "ignoreCase"
+  ]);
+  if (typeof rule2.hndl !== "boolean" || rule2.ignoreCase !== void 0 && typeof rule2.ignoreCase !== "boolean")
+    throw new Error("Expected boolean hndl and optional boolean ignoreCase");
+  return {
+    id: id(rule2.id),
+    title: text(rule2.title, "title", 120),
+    message: text(rule2.message, "message"),
+    category: choice(rule2.category, ["kem", "key-exchange", "signature", "tls", "certificate", "dependency", "hash", "rng"], "category"),
+    severity: choice(rule2.severity, ["critical", "high", "medium", "low", "info"], "severity"),
+    confidence: choice(rule2.confidence, ["high", "medium", "low"], "confidence"),
+    hndl: rule2.hndl,
+    ...rule2.algorithm !== void 0 ? {
+      algorithm: choice(rule2.algorithm, [
+        "RSA",
+        "ECDH",
+        "ECDSA",
+        "EdDSA",
+        "DH",
+        "DSA",
+        "X25519",
+        "X448",
+        "ECIES",
+        "unknown"
+      ], "algorithm")
+    } : {},
+    ...rule2.remediation !== void 0 ? { remediation: text(rule2.remediation, "remediation") } : {},
+    match: text(rule2.match, "match", 128),
+    mode: choice(rule2.mode, ["literal", "token", "call"], "mode"),
+    ignoreCase: rule2.ignoreCase === true
+  };
+}
+function parseDetectorPack(value) {
+  const pack = object(value, ["version", "id", "scope", "extensions", "rules"]);
+  if (pack.version !== 1)
+    throw new Error("Unsupported detector pack version");
+  if (!Array.isArray(pack.extensions) || !pack.extensions.length || pack.extensions.length > 32)
+    throw new Error("Expected 1 to 32 detector pack extensions");
+  if (!Array.isArray(pack.rules) || !pack.rules.length || pack.rules.length > maxRules)
+    throw new Error("Expected 1 to 64 detector pack rules");
+  const extensions = pack.extensions.map((ext2) => {
+    if (typeof ext2 !== "string" || !/^\.[a-z0-9][a-z0-9._-]{0,30}$/.test(ext2))
+      throw new Error("Invalid detector pack extension");
+    return ext2;
+  });
+  const rules = pack.rules.map(parseRule);
+  if (new Set(rules.map((rule2) => rule2.id)).size !== rules.length)
+    throw new Error("Duplicate detector pack rule id");
+  return {
+    version: 1,
+    id: id(pack.id),
+    scope: choice(pack.scope, ["source", "config"], "scope"),
+    extensions,
+    rules
+  };
+}
+function fold(s) {
+  return s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+function matches(line, needle, mode, from = 0) {
+  while (from < line.length) {
+    const index = line.indexOf(needle, from);
+    if (index < 0 || mode === "literal")
+      return index;
+    from = index + 1;
+    let end = index + needle.length;
+    if (/[\w$]/.test(line[index - 1] ?? "") || /[\w$]/.test(line[end] ?? ""))
+      continue;
+    if (mode === "token")
+      return index;
+    while (line[end] === " " || line[end] === "	")
+      end++;
+    if (line[end] === "(")
+      return index;
+  }
+  return -1;
+}
+function compileDetectorPacks(packs, other = []) {
+  if (!packs.length)
+    return [];
+  if (packs.length > 16)
+    throw new Error("At most 16 detector packs may be loaded");
+  const existing = [...defaultRegistry.all(), ...other];
+  const ids = new Set(existing.map((d) => d.id));
+  const rules = /* @__PURE__ */ new Set([
+    DEP_VULNERABLE_RULE.id,
+    // Reserve the optional audit catalog without loading its command adapters.
+    // A catalog test verifies these reservations against the actual rules.
+    "dep-advisory",
+    "provenance-repo-missing",
+    "provenance-repo-unresolved",
+    ...existing.flatMap((d) => d.rules?.map((r) => r.id) ?? [])
+  ]);
+  let total = 0;
+  return packs.map((input) => {
+    const pack = parseDetectorPack(input);
+    if (ids.has(pack.id))
+      throw new Error(`Duplicate detector id ${pack.id}`);
+    ids.add(pack.id);
+    const compiled = pack.rules.map(({ match, mode, ignoreCase, ...meta }) => {
+      if (rules.has(meta.id))
+        throw new Error(`Duplicate rule id ${meta.id}`);
+      rules.add(meta.id);
+      if (++total > maxRules)
+        throw new Error("At most 64 custom rules may be loaded");
+      return {
+        needle: ignoreCase ? fold(match) : match,
+        mode,
+        ignoreCase,
+        meta: { ...meta, sensitive: true }
+      };
+    });
+    const insensitive = compiled.some((r) => r.ignoreCase);
+    return {
+      id: pack.id,
+      scope: pack.scope,
+      description: `Custom detector ${pack.id}`,
+      rules: compiled.map((rule2) => rule2.meta),
+      appliesTo(file) {
+        return pack.extensions.some((ext2) => file.toLowerCase().endsWith(ext2));
+      },
+      detect({ file, content }) {
+        const findings = [];
+        const style = commentStyleForFile(file);
+        const spans = style ? commentSpans(content, style, /\.go$/i.test(file)) : [];
+        const docs = style === "hash" ? pythonDocstringSpans(content) : [];
+        let start = 0;
+        let number = 0;
+        for (const line of content.split("\n")) {
+          number++;
+          const offset = start;
+          start += line.length + 1;
+          const lower = insensitive ? fold(line) : line;
+          for (const rule2 of compiled) {
+            const input2 = rule2.ignoreCase ? lower : line;
+            let index = matches(input2, rule2.needle, rule2.mode);
+            while (index >= 0 && (offsetInSpans(spans, offset + index) || offsetInSpans(docs, offset + index))) {
+              index = matches(input2, rule2.needle, rule2.mode, index + 1);
+            }
+            if (index === -1)
+              continue;
+            if (findings.length >= 4096)
+              throw new Error("Custom detector exceeded 4096 matches per file");
+            const { id: ruleId, ...fields } = rule2.meta;
+            findings.push({
+              ruleId,
+              ...fields,
+              location: { file, line: number, column: index + 1 }
+            });
+          }
+        }
+        return findings;
+      }
+    };
+  });
+}
+var maxRules, idPattern;
+var init_plugins = __esm({
+  "../core/dist/plugins.js"() {
+    "use strict";
+    init_registry();
+    init_comments();
+    init_dependencies();
+    maxRules = 64;
+    idPattern = /^[a-z][a-z0-9-]{0,79}$/;
+  }
+});
+
+// ../core/dist/coverage.js
+function emptySkips() {
+  return {
+    unreadable: 0,
+    oversized: 0,
+    generated: 0,
+    binary: 0,
+    excluded: 0,
+    ignoredDirectories: 0,
+    symlinks: 0
+  };
+}
+function findingConfidenceCounts(findings) {
+  const counts = { high: 0, medium: 0, low: 0 };
+  for (const finding of findings)
+    counts[finding.confidence]++;
+  return counts;
+}
+function scanCoverage(filesScanned, analyzed, scopes, skipped, findings) {
+  const sourceEnabled = scopes.source;
+  const sourceFiles = sourceEnabled ? analyzed : 0;
+  const incomplete = !(scopes.source || scopes.config || scopes.deps) || skipped.unreadable || skipped.generated || skipped.oversized || sourceEnabled && !sourceFiles;
+  return {
+    status: !filesScanned ? "empty" : incomplete ? "partial" : "complete",
+    filesScanned,
+    sourceEnabled,
+    sourceFiles,
+    skipped,
+    byConfidence: findingConfidenceCounts(findings),
+    auditDiagnostics: 0
+  };
+}
+function describeCoverage(coverage) {
+  const { status, filesScanned, sourceEnabled, sourceFiles, skipped, byConfidence: c, auditDiagnostics } = coverage;
+  const source = sourceEnabled ? `${sourceFiles}/${filesScanned} files in supported source languages` : `source disabled, ${filesScanned} files scanned`;
+  const reasons = [
+    [skipped.unreadable, "unreadable"],
+    [skipped.oversized, "oversized"],
+    [skipped.generated, "generated or minified"],
+    [skipped.binary, "binary"],
+    [skipped.excluded, "excluded entries"],
+    [skipped.ignoredDirectories, "ignored directories"],
+    [skipped.symlinks, "symlinks"],
+    [auditDiagnostics, "audit diagnostics"]
+  ].filter(([n]) => n).map(([n, label]) => `${n} ${label}`);
+  return [
+    `Coverage ${status}`,
+    source,
+    ...reasons,
+    `Finding confidence (all) ${c.high} high, ${c.medium} medium, ${c.low} low`
+  ].join(" \xB7 ");
+}
+var init_coverage = __esm({
+  "../core/dist/coverage.js"() {
+    "use strict";
+  }
+});
+
+// ../core/dist/version.js
+var VERSION;
+var init_version = __esm({
+  "../core/dist/version.js"() {
+    "use strict";
+    VERSION = "0.13.0";
+  }
+});
+
+// ../core/dist/inventory-scan.js
+function isKeyPosition(content, end) {
+  const after = content.slice(end, end + 3);
+  return /^["']?\s*:(?!:)/.test(after);
+}
+function lineOf(content, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < content.length; i++)
+    if (content[i] === "\n")
+      line++;
+  return line;
+}
+function inventoryFile(file, content) {
+  const byAlgorithm = /* @__PURE__ */ new Map();
+  let claimed;
+  for (const p of PATTERNS) {
+    p.re.lastIndex = 0;
+    let m;
+    while ((m = p.re.exec(content)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (claimed?.subarray(start, end).includes(1))
+        continue;
+      if (isKeyPosition(content, end))
+        continue;
+      claimed ??= new Uint8Array(content.length);
+      claimed.fill(1, start, end);
+      const parameterSet = p.parameter ? p.parameter(m) : m[1];
+      const key = assetKey(p.algorithm, parameterSet);
+      const entry = byAlgorithm.get(key) ?? {
+        algorithm: p.algorithm,
+        ...parameterSet ? { parameterSet } : {},
+        kind: p.kind,
+        posture: p.posture,
+        count: 0,
+        locations: []
+      };
+      entry.count += 1;
+      if (entry.locations.length < MAX_LOCATIONS) {
+        entry.locations.push({ file, line: lineOf(content, start) });
+      }
+      byAlgorithm.set(key, entry);
+    }
+  }
+  return [...byAlgorithm.values()];
+}
+function assetKey(algorithm, parameterSet) {
+  return JSON.stringify([algorithm, parameterSet]);
+}
+function mergeAssets(all) {
+  const merged = /* @__PURE__ */ new Map();
+  for (const list2 of all) {
+    for (const a of list2) {
+      const key = assetKey(a.algorithm, a.parameterSet);
+      const at = merged.get(key);
+      if (!at) {
+        merged.set(key, { ...a, locations: [...a.locations] });
+        continue;
+      }
+      at.count += a.count;
+      for (const loc of a.locations) {
+        if (at.locations.length < MAX_LOCATIONS)
+          at.locations.push(loc);
+      }
+    }
+  }
+  const rank = { "quantum-vulnerable": 0, "quantum-safe": 1, "not-quantum-relevant": 2 };
+  return [...merged.values()].sort((a, b) => rank[a.posture] - rank[b.posture] || b.count - a.count || a.algorithm.localeCompare(b.algorithm) || (a.parameterSet ?? "").localeCompare(b.parameterSet ?? ""));
+}
+var MAX_LOCATIONS, PQC, SYMMETRIC, PATTERNS;
+var init_inventory_scan = __esm({
+  "../core/dist/inventory-scan.js"() {
+    "use strict";
+    MAX_LOCATIONS = 5;
+    PQC = [
+      // Hybrids: the deployed shape of PQC key agreement today, and the thing a
+      // reader most wants confirmed. Named separately from bare ML-KEM because the
+      // classical half is the point.
+      {
+        re: /\bX25519[-_]?ML[-_]?KEM[-_]?768\b/gi,
+        parameter: () => "X25519MLKEM768",
+        algorithm: "X25519MLKEM768 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bX25519[-_]?KEM[-_]?768\b/gi,
+        parameter: () => "X25519KEM768",
+        algorithm: "X25519KEM768 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bX25519[-_]?Kyber[-_]?768\b/gi,
+        parameter: () => "X25519Kyber768",
+        algorithm: "X25519Kyber768 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bSecP256r1[-_]?ML[-_]?KEM[-_]?768\b/gi,
+        parameter: () => "SecP256r1MLKEM768",
+        algorithm: "SecP256r1MLKEM768 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bSecP384r1[-_]?ML[-_]?KEM[-_]?1024\b/gi,
+        parameter: () => "SecP384r1MLKEM1024",
+        algorithm: "SecP384r1MLKEM1024 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bML[-_]?KEM[-_]?(512|768|1024)\b/gi,
+        algorithm: "ML-KEM",
+        kind: "kem",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bML[-_]?DSA[-_]?(44|65|87)\b/gi,
+        algorithm: "ML-DSA",
+        kind: "signature",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bSLH[-_]?DSA[-_]?(SHA2|SHAKE)[-_]?(128|192|256)([fs])\b/gi,
+        parameter: (m) => `${m[1].toUpperCase()}-${m[2]}${m[3].toLowerCase()}`,
+        algorithm: "SLH-DSA",
+        kind: "signature",
+        posture: "quantum-safe"
+      },
+      // Pre-standard CRYSTALS. Quantum-safe in the sense that matters here (not
+      // broken by Shor) but NOT FIPS, so it is named for what it is.
+      {
+        re: /\bKyber[-_]?(512|768|1024)\b|\bpqc_kyber\b|\bcrystals[-_]kyber\b/gi,
+        algorithm: "Kyber (pre-standard)",
+        kind: "kem",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bDilithium[-_]?([2-5])\b|\bcrystals[-_]dilithium\b/gi,
+        algorithm: "Dilithium (pre-standard)",
+        kind: "signature",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bSPHINCS\+?[-_]/gi,
+        algorithm: "SPHINCS+ (pre-standard)",
+        kind: "signature",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bFALCON[-_]?(512|1024)\b/gi,
+        algorithm: "FALCON",
+        kind: "signature",
+        posture: "quantum-safe"
+      }
+    ];
+    SYMMETRIC = [
+      {
+        re: /\bAES[-_]?(256)\b/gi,
+        algorithm: "AES-256",
+        kind: "symmetric",
+        posture: "not-quantum-relevant"
+      },
+      {
+        re: /\bAES[-_]?(192)\b/gi,
+        algorithm: "AES-192",
+        kind: "symmetric",
+        posture: "not-quantum-relevant"
+      },
+      {
+        re: /\bAES[-_]?(128)\b/gi,
+        algorithm: "AES-128",
+        kind: "symmetric",
+        posture: "not-quantum-relevant"
+      },
+      {
+        re: /\bChaCha20\b/gi,
+        algorithm: "ChaCha20",
+        kind: "symmetric",
+        posture: "not-quantum-relevant"
+      },
+      {
+        re: /\b3DES\b|\bTripleDES\b|\bDES[-_]?EDE3\b/gi,
+        algorithm: "3DES",
+        kind: "symmetric",
+        posture: "not-quantum-relevant"
+      },
+      { re: /\bRC4\b/gi, algorithm: "RC4", kind: "symmetric", posture: "not-quantum-relevant" },
+      {
+        re: /\bSHA[-_]?3[-_]?(224|256|384|512)\b/gi,
+        algorithm: "SHA-3",
+        kind: "hash",
+        posture: "not-quantum-relevant"
+      },
+      {
+        re: /\bSHA(?:[-_]?2[-_]|[-_]?)(384|512)\b/gi,
+        algorithm: "SHA-2 (384/512)",
+        kind: "hash",
+        posture: "not-quantum-relevant"
+      },
+      {
+        re: /\bSHA(?:[-_]?2[-_]|[-_]?)(256)\b/gi,
+        algorithm: "SHA-256",
+        kind: "hash",
+        posture: "not-quantum-relevant"
+      },
+      {
+        re: /\bSHA[-_]?1\b|\bsha1\b/gi,
+        algorithm: "SHA-1",
+        kind: "hash",
+        posture: "not-quantum-relevant"
+      },
+      { re: /\bMD5\b/gi, algorithm: "MD5", kind: "hash", posture: "not-quantum-relevant" }
+    ];
+    PATTERNS = [...PQC, ...SYMMETRIC];
+  }
+});
+
+// ../core/dist/walk.js
+import { lstat, readdir, stat } from "node:fs/promises";
+import * as path from "node:path";
+function toPosix(p) {
+  return p.split(path.sep).join("/");
+}
+function hasGlobMeta(pattern) {
+  return /[*?[]/.test(pattern);
+}
+function globToRegExp(glob) {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        i++;
+        if (glob[i + 1] === "/") {
+          i++;
+          re += "(?:.*/)?";
+        } else {
+          re += ".*";
+        }
+      } else {
+        re += "[^/]*";
+      }
+    } else if (c === "?") {
+      re += "[^/]";
+    } else if (c === "[") {
+      const end = glob.indexOf("]", i + 1);
+      if (end === -1) {
+        re += "\\[";
+      } else {
+        re += glob.slice(i, end + 1);
+        i = end;
+      }
+    } else if ("\\^$.|+(){}".includes(c)) {
+      re += "\\" + c;
+    } else {
+      re += c;
+    }
+  }
+  return new RegExp(`^${re}$`);
+}
+function globRegExp(pattern) {
+  let re = GLOB_CACHE.get(pattern);
+  if (!re) {
+    re = globToRegExp(pattern);
+    GLOB_CACHE.set(pattern, re);
+  }
+  return re;
+}
+function matchesAny(rel, patterns) {
+  for (const pattern of patterns) {
+    if (!pattern)
+      continue;
+    const p = toPosix(pattern).replace(/\/+$/, "");
+    if (hasGlobMeta(p)) {
+      if (globRegExp(p).test(rel))
+        return true;
+      continue;
+    }
+    if (rel.includes(p))
+      return true;
+    if (rel === p || rel.startsWith(`${p}/`))
+      return true;
+  }
+  return false;
+}
+function isExcluded(rel, exclude) {
+  return matchesAny(rel, exclude);
+}
+function isIncluded(rel, include) {
+  if (include.length === 0)
+    return true;
+  return matchesAny(rel, include);
+}
+function isBinaryPath(rel) {
+  const lower = rel.toLowerCase();
+  if (lower.endsWith(".min.js"))
+    return true;
+  const ext2 = path.posix.extname(lower);
+  return BINARY_EXTENSIONS.has(ext2);
+}
+function isKeystorePath(rel) {
+  const lower = rel.toLowerCase();
+  for (const ext2 of KEYSTORE_EXTENSIONS2)
+    if (lower.endsWith(ext2))
+      return true;
+  return false;
+}
+function isGeneratedPath(rel) {
+  return GENERATED_PATH_RE.test(rel.toLowerCase());
+}
+function looksMinified(content) {
+  const sample = content.length > 65536 ? content.slice(0, 65536) : content;
+  if (sample.length === 0)
+    return false;
+  let maxLine = 0;
+  let cur = 0;
+  let lines = 1;
+  for (let i = 0; i < sample.length; i++) {
+    if (sample.charCodeAt(i) === 10) {
+      if (cur > maxLine)
+        maxLine = cur;
+      cur = 0;
+      lines++;
+    } else {
+      cur++;
+    }
+  }
+  if (cur > maxLine)
+    maxLine = cur;
+  if (maxLine > 5e4)
+    return true;
+  const avgLine = sample.length / lines;
+  return avgLine > 1e3;
+}
+async function* walkFilesSized(root, options = {}, onSkip) {
+  const ctx = {
+    include: options.include ?? [],
+    exclude: options.exclude ?? [],
+    maxFileSize: options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE,
+    ignores: options.noDefaultIgnores ? [] : DEFAULT_IGNORES,
+    scanMinified: options.scanMinified === true,
+    onSkip
+  };
+  const rootStat = await stat(root);
+  if (rootStat.isFile()) {
+    const name = toPosix(path.basename(root));
+    if ((!options.files || options.files.some((file) => toPosix(file) === name)) && eligiblePath(name, ctx) && withinLimit(name, rootStat.size, ctx)) {
+      yield { rel: name, size: rootStat.size };
+    }
+    return;
+  }
+  if (options.files) {
+    for (const rel of [...new Set(options.files.map(toPosix))].sort()) {
+      if (path.isAbsolute(rel) || rel.split("/").includes("..")) {
+        onSkip?.("excluded");
+        continue;
+      }
+      if (!eligiblePath(rel, ctx))
+        continue;
+      const file = await sizeFile(path.join(root, rel), rel, ctx);
+      if (file)
+        yield file;
+    }
+    return;
+  }
+  yield* walkDir(root, "", ctx);
+}
+function eligiblePath(rel, ctx) {
+  if (isExcluded(rel, ctx.exclude) || !isIncluded(rel, ctx.include)) {
+    ctx.onSkip?.("excluded");
+    return false;
+  }
+  if (isManifestFile(rel))
+    return true;
+  if (isGeneratedPath(rel)) {
+    if (!ctx.scanMinified)
+      ctx.onSkip?.("generated");
+    return ctx.scanMinified;
+  }
+  if (!isBinaryPath(rel))
+    return true;
+  ctx.onSkip?.("binary");
+  return false;
+}
+function withinLimit(rel, size, ctx) {
+  if (passesSizeLimit(rel, size, ctx.maxFileSize))
+    return true;
+  ctx.onSkip?.("oversized");
+  return false;
+}
+async function sizeFile(abs, rel, ctx) {
+  try {
+    const info2 = await lstat(abs);
+    if (!info2.isFile()) {
+      ctx.onSkip?.(info2.isSymbolicLink() ? "symlinks" : "excluded");
+      return void 0;
+    }
+    if (withinLimit(rel, info2.size, ctx))
+      return { rel, size: info2.size };
+  } catch {
+    ctx.onSkip?.("unreadable");
+  }
+  return void 0;
+}
+function passesSizeLimit(rel, size, maxFileSize) {
+  if (isManifestFile(rel))
+    return size <= MANIFEST_MAX_BYTES;
+  return size <= maxFileSize;
+}
+async function* walkDir(absDir, relDir, ctx) {
+  let entries;
+  try {
+    entries = await readdir(absDir, { withFileTypes: true });
+  } catch {
+    ctx.onSkip?.("unreadable");
+    return;
+  }
+  entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  for (const entry of entries) {
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    const abs = path.join(absDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      ctx.onSkip?.("symlinks");
+      continue;
+    }
+    if (entry.isDirectory()) {
+      if (ctx.ignores.includes(entry.name)) {
+        ctx.onSkip?.("ignoredDirectories");
+        continue;
+      }
+      if (isExcluded(rel, ctx.exclude)) {
+        ctx.onSkip?.("excluded");
+        continue;
+      }
+      yield* walkDir(abs, rel, ctx);
+      continue;
+    }
+    if (!entry.isFile() || !eligiblePath(rel, ctx))
+      continue;
+    const file = await sizeFile(abs, rel, ctx);
+    if (file)
+      yield file;
+  }
+}
+var DEFAULT_IGNORES, DEFAULT_MAX_FILE_SIZE, BINARY_EXTENSIONS, GLOB_CACHE, KEYSTORE_EXTENSIONS2, GENERATED_PATH_RE, MANIFEST_MAX_BYTES;
+var init_walk = __esm({
+  "../core/dist/walk.js"() {
+    "use strict";
+    init_dependencies();
+    DEFAULT_IGNORES = [
+      "node_modules",
+      ".git",
+      "dist",
+      "build",
+      ".next",
+      "out",
+      "coverage",
+      "vendor",
+      ".turbo",
+      ".cache"
+    ];
+    DEFAULT_MAX_FILE_SIZE = 2 * 1024 * 1024;
+    BINARY_EXTENSIONS = /* @__PURE__ */ new Set([
+      // images
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".gif",
+      ".webp",
+      ".bmp",
+      ".ico",
+      ".tiff",
+      ".avif",
+      // fonts
+      ".woff",
+      ".woff2",
+      ".ttf",
+      ".otf",
+      ".eot",
+      // archives / compressed
+      ".zip",
+      ".gz",
+      ".tgz",
+      ".bz2",
+      ".xz",
+      ".7z",
+      ".rar",
+      ".tar",
+      // media
+      ".mp3",
+      ".mp4",
+      ".mov",
+      ".avi",
+      ".mkv",
+      ".wav",
+      ".flac",
+      ".ogg",
+      ".webm",
+      // documents / binaries
+      ".pdf",
+      ".doc",
+      ".docx",
+      ".xls",
+      ".xlsx",
+      ".ppt",
+      ".pptx",
+      ".exe",
+      ".dll",
+      ".so",
+      ".dylib",
+      ".bin",
+      ".o",
+      ".a",
+      ".class",
+      ".wasm",
+      // data blobs / db
+      ".db",
+      ".sqlite",
+      ".sqlite3",
+      ".dat",
+      ".pack",
+      ".idx",
+      // misc
+      ".lock",
+      ".map",
+      ".min.js",
+      ".node"
+    ]);
+    GLOB_CACHE = /* @__PURE__ */ new Map();
+    KEYSTORE_EXTENSIONS2 = /* @__PURE__ */ new Set([
+      ".jks",
+      ".keystore",
+      ".jceks",
+      ".bks",
+      ".p12",
+      ".pfx",
+      // Binary OpenPGP keyrings / messages (armored .asc is text; handled elsewhere).
+      ".gpg",
+      ".pgp",
+      ".kbx"
+    ]);
+    GENERATED_PATH_RE = /(?:\.min\.[mc]?js|[.-]min\.[mc]?js|\.bundle\.[mc]?js|\.chunk\.[mc]?js|\.generated\.[jt]sx?|_pb\.js|\.pb\.go)$/i;
+    MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
+  }
+});
+
+// ../core/dist/cache.js
+import { createHash } from "node:crypto";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import * as path2 from "node:path";
+function hashContent(content) {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+function rulesetFingerprint(detectors2, disabledRules, scopes = { source: true, config: true, deps: true }) {
+  const ids = detectors2.map((d) => d.id).sort();
+  const disabled = [...disabledRules ?? []].sort();
+  return JSON.stringify([VERSION, ids, disabled, scopes.source, scopes.config, scopes.deps]);
+}
+async function loadCache(cacheFile, ruleset) {
+  let raw;
+  try {
+    raw = await readFile(cacheFile, "utf8");
+  } catch {
+    return /* @__PURE__ */ new Map();
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return /* @__PURE__ */ new Map();
+  }
+  if (parsed === null || typeof parsed !== "object" || parsed.version !== CACHE_VERSION || parsed.ruleset !== ruleset || typeof parsed.entries !== "object" || parsed.entries === null) {
+    return /* @__PURE__ */ new Map();
+  }
+  const map = /* @__PURE__ */ new Map();
+  for (const [file, entry] of Object.entries(parsed.entries)) {
+    if (entry && typeof entry.hash === "string" && Array.isArray(entry.findings)) {
+      map.set(file, entry);
+    }
+  }
+  return map;
+}
+async function saveCache(cacheFile, ruleset, entries) {
+  const doc = {
+    version: CACHE_VERSION,
+    ruleset,
+    entries: Object.fromEntries(entries)
+  };
+  try {
+    await mkdir(path2.dirname(cacheFile), { recursive: true });
+    const tmp = `${cacheFile}.tmp-${process.pid}`;
+    await writeFile(tmp, JSON.stringify(doc), "utf8");
+    const { rename: rename2 } = await import("node:fs/promises");
+    await rename2(tmp, cacheFile);
+  } catch {
+  }
+}
+var CACHE_VERSION;
+var init_cache = __esm({
+  "../core/dist/cache.js"() {
+    "use strict";
+    init_version();
+    CACHE_VERSION = 1;
+  }
+});
+
+// ../core/dist/scope.js
+function scanScope(options) {
+  const settings = hashContent(JSON.stringify({
+    rules: rulesetFingerprint(options.detectors ?? defaultRegistry.all(), options.disabledRules, {
+      source: options.source !== false,
+      config: options.config !== false,
+      deps: options.dependencies !== false
+    }),
+    ...options.detectorPacks?.length ? { detectorPacks: options.detectorPacks } : {},
+    include: [...new Set(options.include)].sort(),
+    exclude: [...new Set(options.exclude)].sort(),
+    noDefaultIgnores: options.noDefaultIgnores === true,
+    maxFileSize: options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE,
+    scanMinified: options.scanMinified === true
+  }));
+  return {
+    selection: options.files === void 0 ? "full" : "files",
+    settings,
+    baseline: false,
+    audit: false,
+    auditIncomplete: false
+  };
+}
+var init_scope = __esm({
+  "../core/dist/scope.js"() {
+    "use strict";
+    init_cache();
+    init_registry();
+    init_walk();
+  }
+});
+
 // ../core/dist/inventory.js
-function penaltyFor(weight, occurrence) {
-  return weight / Math.sqrt(occurrence);
+function penaltyFor(weight, occurrence2) {
+  return weight / Math.sqrt(occurrence2);
 }
 function isTestOrFixturePath(file) {
   const f = file.toLowerCase().replace(/\\/g, "/");
@@ -9751,7 +10378,8 @@ async function scanWithFiles(options, enumerated) {
     config: options.config !== false
   };
   const scanMinified = options.scanMinified === true;
-  const dets = resolveDetectors(options);
+  const custom = compileDetectorPacks(options.detectorPacks ?? [], options.detectors);
+  const dets = [...resolveDetectors(options), ...custom];
   const rootStat = await stat2(options.root);
   const rootIsFile = rootStat.isFile();
   const baseDir = rootIsFile ? path3.dirname(options.root) : options.root;
@@ -9760,18 +10388,18 @@ async function scanWithFiles(options, enumerated) {
   let filesScanned = 0;
   let analyzedFiles = 0;
   let bytesScanned = 0;
-  let unreadable = enumerated?.unreadable ?? 0;
+  const skipped = enumerated ? { ...enumerated.skipped } : emptySkips();
   let skippedMinified = 0;
   const cacheFile = options.cacheFile;
-  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules, scopes) : "";
+  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules, scopes) + (custom.length ? hashContent(JSON.stringify(options.detectorPacks)) : "") : "";
   const cache = cacheFile ? await loadCache(cacheFile, ruleset) : null;
   const incremental = Array.isArray(options.files);
   const nextEntries = cacheFile ? new Map(incremental && cache ? cache : []) : null;
   const signal = options.signal;
   const maxFiles = options.maxFiles;
   const maxBytes = options.maxBytes;
-  const files = enumerated?.files ?? walkFilesSized(options.root, options, () => {
-    unreadable += 1;
+  const files = enumerated?.files ?? walkFilesSized(options.root, options, (reason) => {
+    skipped[reason]++;
   });
   for await (const { rel: reportedPath } of files) {
     if (signal?.aborted)
@@ -9786,7 +10414,7 @@ async function scanWithFiles(options, enumerated) {
     try {
       content = await readFile2(absPath, keystore ? "latin1" : "utf8");
     } catch {
-      unreadable += 1;
+      skipped.unreadable += 1;
       continue;
     }
     if (!scanMinified && !isManifestFile(reportedPath) && !keystore && looksMinified(content)) {
@@ -9798,7 +10426,7 @@ async function scanWithFiles(options, enumerated) {
       throw new BudgetExceededError(`maxBytes budget exceeded (limit: ${maxBytes}).`);
     }
     filesScanned += 1;
-    if (isAnalyzableSource(reportedPath))
+    if (isAnalyzableSource(reportedPath) || custom.some((d) => d.scope === "source" && d.appliesTo(reportedPath)))
       analyzedFiles += 1;
     let fileFindings;
     if (cache && nextEntries) {
@@ -9819,10 +10447,12 @@ async function scanWithFiles(options, enumerated) {
   const finishedAt = /* @__PURE__ */ new Date();
   return {
     root: options.root,
+    scope: scanScope(options),
     findings,
     filesScanned,
     analyzedFiles,
-    diagnostics: { unreadable, skippedMinified },
+    diagnostics: { unreadable: skipped.unreadable, skippedMinified },
+    coverage: scanCoverage(filesScanned, analyzedFiles, scopes, { ...skipped, generated: skipped.generated + skippedMinified }, findings),
     inventory,
     startedAt: startedAt.toISOString(),
     finishedAt: finishedAt.toISOString(),
@@ -9833,11 +10463,14 @@ var CODE_ONLY_RULES;
 var init_scan = __esm({
   "../core/dist/scan.js"() {
     "use strict";
+    init_plugins();
+    init_coverage();
     init_inventory_scan();
     init_walk();
     init_detect_utils();
     init_comments();
     init_cache();
+    init_scope();
     init_registry();
     init_dependencies();
     init_inventory();
@@ -9853,6 +10486,302 @@ var init_scan = __esm({
       "csharp-jwt-alg",
       "rust-jwt-algorithm"
     ]);
+  }
+});
+
+// ../core/dist/baseline.js
+import { createHash as createHash2 } from "node:crypto";
+import { readFile as readFile3, writeFile as writeFile2 } from "node:fs/promises";
+function fingerprintFinding(f) {
+  const input = f.ruleId === "dep-advisory" ? JSON.stringify([
+    f.ruleId,
+    f.location.file,
+    f.advisory?.package ?? f.message,
+    f.advisory?.id ?? f.title
+  ]) : `${f.ruleId}|${f.location.file}|${(f.location.snippet ?? "").replace(/\s+/g, " ").trim()}`;
+  return createHash2("sha256").update(input, "utf8").digest("hex");
+}
+function baselineFromFindings(findings) {
+  const totals = /* @__PURE__ */ new Map();
+  for (const f of findings) {
+    const key = fingerprintFinding(f);
+    totals.set(key, (totals.get(key) ?? 0) + 1);
+  }
+  const fingerprints = [...totals.keys()].sort();
+  const counts = {};
+  for (const key of fingerprints) {
+    const count2 = totals.get(key);
+    if (count2 > 1)
+      counts[key] = count2;
+  }
+  return {
+    version: BASELINE_VERSION,
+    fingerprints,
+    ...Object.keys(counts).length ? { counts } : {}
+  };
+}
+function applyBaseline(findings, baseline) {
+  const remaining = /* @__PURE__ */ new Map();
+  for (const key of baseline.fingerprints) {
+    if (baseline.version === 1)
+      remaining.set(key, 1);
+    if (baseline.version === BASELINE_VERSION) {
+      const count2 = baseline.counts?.[key] ?? 1;
+      if (Number.isSafeInteger(count2) && count2 > 0)
+        remaining.set(key, count2);
+    }
+  }
+  const newFindings = [];
+  const suppressed = [];
+  for (const f of findings) {
+    const key = fingerprintFinding(f);
+    const left = remaining.get(key) ?? 0;
+    if (left > 0) {
+      remaining.set(key, left - 1);
+      suppressed.push(f);
+    } else
+      newFindings.push(f);
+  }
+  return { newFindings, suppressed };
+}
+function parseBaseline(text3, path10) {
+  const label = `baseline file "${path10}"`;
+  let parsed;
+  try {
+    parsed = JSON.parse(text3);
+  } catch {
+    throw new Error(`${label} is not valid JSON`);
+  }
+  const obj = parsed;
+  if (!Array.isArray(obj?.fingerprints) || !obj.fingerprints.every((x) => typeof x === "string")) {
+    throw new Error(`${label} is missing a string "fingerprints" array`);
+  }
+  const { version = 1, fingerprints, counts } = obj;
+  if (version !== 1 && version !== BASELINE_VERSION) {
+    throw new Error(`${label} has an unsupported version`);
+  }
+  if (counts === void 0)
+    return { version, fingerprints };
+  const keys = new Set(fingerprints);
+  if (version !== BASELINE_VERSION || !counts || typeof counts !== "object" || Array.isArray(counts) || Object.entries(counts).some(([key, n]) => !keys.has(key) || !Number.isSafeInteger(n) || n < 1)) {
+    throw new Error(`${label} has invalid occurrence counts`);
+  }
+  return { version, fingerprints, counts };
+}
+async function loadBaseline(path10, options = {}) {
+  const empty = { version: BASELINE_VERSION, fingerprints: [] };
+  let text3;
+  try {
+    text3 = await readFile3(path10, "utf8");
+  } catch (cause) {
+    if (options.strict) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`could not read baseline file "${path10}": ${detail}`, { cause });
+    }
+    return empty;
+  }
+  try {
+    return parseBaseline(text3, path10);
+  } catch (cause) {
+    if (options.strict)
+      throw cause;
+    return empty;
+  }
+}
+async function saveBaseline(path10, findings) {
+  const baseline = baselineFromFindings(findings);
+  await writeFile2(path10, `${JSON.stringify(baseline, null, 2)}
+`, "utf8");
+  return baseline;
+}
+var BASELINE_VERSION;
+var init_baseline = __esm({
+  "../core/dist/baseline.js"() {
+    "use strict";
+    BASELINE_VERSION = 2;
+  }
+});
+
+// ../core/dist/severity.js
+function severityRank(s) {
+  const i = SEVERITY_ORDER.indexOf(s);
+  return i < 0 ? SEVERITY_ORDER.length : i;
+}
+function meetsThreshold(severity, threshold) {
+  return severityRank(severity) <= severityRank(threshold);
+}
+function sarifLevel(severity) {
+  switch (severity) {
+    case "critical":
+    case "high":
+      return "error";
+    case "medium":
+      return "warning";
+    default:
+      return "note";
+  }
+}
+var SEVERITY_ORDER;
+var init_severity = __esm({
+  "../core/dist/severity.js"() {
+    "use strict";
+    SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"];
+  }
+});
+
+// ../core/dist/compare.js
+function occurrence(f, side) {
+  const loc = f?.location;
+  if (!nonempty(f?.ruleId) || !nonempty(loc?.file) || !count(loc?.line) || loc.line === 0 || loc.column !== void 0 && (!count(loc.column) || loc.column === 0) || !SEVERITY_ORDER.includes(f.severity) || f.fingerprint !== void 0 && !digest(f.fingerprint) || loc.snippet !== void 0 && typeof loc.snippet !== "string") {
+    throw new TypeError(`Invalid finding in ${side} qScan report`);
+  }
+  return {
+    fingerprint: f.fingerprint ?? fingerprintFinding(f),
+    ruleId: f.ruleId,
+    file: loc.file,
+    line: loc.line,
+    ...loc.column !== void 0 ? { column: loc.column } : {},
+    severity: f.severity
+  };
+}
+function readSnapshot(input, side, warnings) {
+  const scan2 = input;
+  const inventory = scan2?.inventory;
+  if (!nonempty(scan2?.root) || !nonempty(scan2?.toolVersion) || !count(scan2?.filesScanned) || !Array.isArray(scan2?.findings) || !count(inventory?.hndlCount) || !Number.isFinite(inventory.readinessScore) || inventory.readinessScore < 0 || inventory.readinessScore > 100 || inventory.assets !== void 0 && !Array.isArray(inventory.assets)) {
+    throw new TypeError(`Expected a qScan JSON report for ${side}`);
+  }
+  const { scope, diagnostics, coverage, analyzedFiles, filesScanned } = scan2;
+  if (!scope || !digest(scope.settings) || typeof scope.audit !== "boolean" || typeof scope.baseline !== "boolean" || typeof scope.auditIncomplete !== "boolean") {
+    warnings.push(`${side} has unknown scan settings`);
+  } else {
+    if (scope.selection !== "full")
+      warnings.push(`${side} used a file list`);
+    if (scope.baseline)
+      warnings.push(`${side} used a baseline`);
+    if (scope.auditIncomplete)
+      warnings.push(`${side} has incomplete audit checks`);
+  }
+  if (!filesScanned || analyzedFiles === void 0 || !analyzedFiles && coverage?.sourceEnabled !== false || !count(analyzedFiles) || analyzedFiles > filesScanned || !diagnostics || diagnostics.unreadable !== 0 || diagnostics.skippedMinified !== 0 || coverage !== void 0 && coverage?.status !== "complete") {
+    warnings.push(`${side} has partial, empty or unknown coverage`);
+  }
+  const findings = scan2.findings.map((f) => occurrence(f, side));
+  const counts = /* @__PURE__ */ new Map();
+  for (const finding of findings)
+    counts.set(finding.severity, (counts.get(finding.severity) ?? 0) + 1);
+  if (!scope?.baseline && (!inventory.bySeverity || inventory.hndlCount > findings.length || SEVERITY_ORDER.some((severity) => (counts.get(severity) ?? 0) !== inventory.bySeverity[severity]))) {
+    warnings.push(`${side} finding counts disagree with the inventory`);
+  }
+  return { scan: scan2, findings, counts };
+}
+function assetChanges(before = [], after = []) {
+  const changes = /* @__PURE__ */ new Map();
+  for (const side of ["before", "after"]) {
+    for (const a of side === "before" ? before : after) {
+      if (!nonempty(a?.algorithm) || !nonempty(a.kind) || !nonempty(a.posture) || a.parameterSet !== void 0 && !nonempty(a.parameterSet) || !count(a.count))
+        throw new TypeError(`Invalid asset in ${side} qScan report`);
+      const { algorithm, parameterSet, kind, posture } = a;
+      const key = JSON.stringify([algorithm, parameterSet, kind, posture]);
+      const row = changes.get(key) ?? {
+        algorithm,
+        ...parameterSet ? { parameterSet } : {},
+        kind,
+        posture,
+        ...delta(0, 0)
+      };
+      row[side] += a.count;
+      if (!count(row[side]))
+        throw new TypeError("Invalid inventory total");
+      row.delta = row.after - row.before;
+      changes.set(key, row);
+    }
+  }
+  return [...changes.values()].filter((row) => row.delta !== 0);
+}
+function groups(findings) {
+  const result = /* @__PURE__ */ new Map();
+  for (const f of findings) {
+    const key = JSON.stringify([f.ruleId, f.file, f.fingerprint]);
+    const bucket = result.get(key) ?? /* @__PURE__ */ new Map();
+    const rows = bucket.get(f.severity) ?? [];
+    rows.push(f);
+    bucket.set(f.severity, rows);
+    result.set(key, bucket);
+  }
+  return result;
+}
+function compareScans(before, after) {
+  const warnings = [];
+  const a = readSnapshot(before, "Before", warnings);
+  const b = readSnapshot(after, "After", warnings);
+  if (a.scan.root !== b.scan.root)
+    warnings.push("Scan roots differ");
+  if (a.scan.toolVersion !== b.scan.toolVersion)
+    warnings.push("Scanner versions differ");
+  if (a.scan.scope?.settings !== b.scan.scope?.settings || a.scan.scope?.audit !== b.scan.scope?.audit)
+    warnings.push("Scan settings differ");
+  if (a.scan.filesScanned > b.scan.filesScanned || (a.scan.analyzedFiles ?? 0) > (b.scan.analyzedFiles ?? 0))
+    warnings.push("Fewer files covered in the later scan");
+  const persisting = [];
+  const removed = [];
+  const added = [];
+  const severityChanges = [];
+  const left = groups(a.findings);
+  const right = groups(b.findings);
+  for (const key of /* @__PURE__ */ new Set([...left.keys(), ...right.keys()])) {
+    const old = [];
+    const next = [];
+    for (const severity of SEVERITY_ORDER) {
+      const x = left.get(key)?.get(severity) ?? [];
+      const y = right.get(key)?.get(severity) ?? [];
+      const same = Math.min(x.length, y.length);
+      for (let i = 0; i < same; i++)
+        persisting.push(y[i]);
+      for (let i = same; i < x.length; i++)
+        old.push(x[i]);
+      for (let i = same; i < y.length; i++)
+        next.push(y[i]);
+    }
+    const changed = Math.min(old.length, next.length);
+    for (let i = 0; i < changed; i++) {
+      persisting.push(next[i]);
+      severityChanges.push({ before: old[i], after: next[i] });
+    }
+    for (let i = changed; i < old.length; i++)
+      removed.push(old[i]);
+    for (let i = changed; i < next.length; i++)
+      added.push(next[i]);
+  }
+  const comparable = warnings.length === 0;
+  const first = a.scan.inventory;
+  const last = b.scan.inventory;
+  const bySeverity = {};
+  for (const s of SEVERITY_ORDER)
+    bySeverity[s] = delta(a.counts.get(s) ?? 0, b.counts.get(s) ?? 0);
+  return {
+    comparable,
+    warnings,
+    introduced: comparable ? added : [],
+    resolved: comparable ? removed : [],
+    persisting,
+    severityChanges,
+    onlyBefore: comparable ? [] : removed,
+    onlyAfter: comparable ? [] : added,
+    score: delta(first.readinessScore, last.readinessScore),
+    hndl: delta(first.hndlCount, last.hndlCount),
+    bySeverity,
+    assets: assetChanges(first.assets, last.assets)
+  };
+}
+var nonempty, count, digest, delta;
+var init_compare = __esm({
+  "../core/dist/compare.js"() {
+    "use strict";
+    init_baseline();
+    init_severity();
+    nonempty = (s) => typeof s === "string" && s.trim().length > 0;
+    count = (n) => Number.isSafeInteger(n) && n >= 0;
+    digest = (s) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+    delta = (before, after) => ({ before, after, delta: after - before });
   }
 });
 
@@ -9877,9 +10806,9 @@ function shannonEntropy(s) {
   }
   return e;
 }
-function redactHighEntropy(text) {
+function redactHighEntropy(text3) {
   let redacted = false;
-  const out = text.replace(HIGH_ENTROPY_RUN, (m) => {
+  const out = text3.replace(HIGH_ENTROPY_RUN, (m) => {
     const classes = (/[A-Z]/.test(m) ? 1 : 0) + (/[a-z]/.test(m) ? 1 : 0) + (/[0-9]/.test(m) ? 1 : 0);
     const hasSpecial = /[+/=_-]/.test(m);
     if ((classes >= 3 || classes >= 2 && hasSpecial) && shannonEntropy(m) >= 4) {
@@ -9890,13 +10819,13 @@ function redactHighEntropy(text) {
   });
   return { text: out, redacted };
 }
-function redactPrivateKeyBlocks(text) {
+function redactPrivateKeyBlocks(text3) {
   const begin = /-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|OPENSSH PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/;
   const end = /-----END /;
   let redacted = false;
   let inKey = false;
   const out = [];
-  for (const line of text.split("\n")) {
+  for (const line of text3.split("\n")) {
     if (!inKey && begin.test(line)) {
       inKey = true;
       redacted = true;
@@ -9912,15 +10841,15 @@ function redactPrivateKeyBlocks(text) {
   }
   return { text: out.join("\n"), redacted };
 }
-function stripSecrets(text) {
-  if (memoInput === text && memoResult)
+function stripSecrets(text3) {
+  if (memoInput === text3 && memoResult)
     return memoResult;
   let result;
-  if (text.length > MAX_SECRET_SCAN) {
+  if (text3.length > MAX_SECRET_SCAN) {
     result = { text: REDACTED, redacted: true };
   } else {
     try {
-      const pem = redactPrivateKeyBlocks(text);
+      const pem = redactPrivateKeyBlocks(text3);
       let out = pem.text;
       let redacted = pem.redacted;
       for (const re of TOKEN_PATTERNS) {
@@ -9937,7 +10866,7 @@ function stripSecrets(text) {
       result = { text: REDACTED, redacted: true };
     }
   }
-  memoInput = text;
+  memoInput = text3;
   memoResult = result;
   return result;
 }
@@ -9980,8 +10909,8 @@ function buildContext(finding, level, fileContent) {
     const i = finding.location.line - 1;
     code = lines.slice(Math.max(0, i - SNIPPET_RADIUS), i + SNIPPET_RADIUS + 1).join("\n");
   }
-  const { text, redacted } = stripSecrets(code);
-  return { level, meta, code: text, redactedSecret: redacted };
+  const { text: text3, redacted } = stripSecrets(code);
+  return { level, meta, code: text3, redactedSecret: redacted };
 }
 function renderPreflight(contexts) {
   return contexts.map((c) => {
@@ -10100,119 +11029,6 @@ var init_registry2 = __esm({
   }
 });
 
-// ../core/dist/baseline.js
-import { createHash as createHash2 } from "node:crypto";
-import { readFile as readFile3, writeFile as writeFile2 } from "node:fs/promises";
-function fingerprintFinding(f) {
-  const input = f.ruleId === "dep-advisory" ? JSON.stringify([
-    f.ruleId,
-    f.location.file,
-    f.advisory?.package ?? f.message,
-    f.advisory?.id ?? f.title
-  ]) : `${f.ruleId}|${f.location.file}|${(f.location.snippet ?? "").replace(/\s+/g, " ").trim()}`;
-  return createHash2("sha256").update(input, "utf8").digest("hex");
-}
-function baselineFromFindings(findings) {
-  const totals = /* @__PURE__ */ new Map();
-  for (const f of findings) {
-    const key = fingerprintFinding(f);
-    totals.set(key, (totals.get(key) ?? 0) + 1);
-  }
-  const fingerprints = [...totals.keys()].sort();
-  const counts = {};
-  for (const key of fingerprints) {
-    const count = totals.get(key);
-    if (count > 1)
-      counts[key] = count;
-  }
-  return {
-    version: BASELINE_VERSION,
-    fingerprints,
-    ...Object.keys(counts).length ? { counts } : {}
-  };
-}
-function applyBaseline(findings, baseline) {
-  const remaining = /* @__PURE__ */ new Map();
-  for (const key of baseline.fingerprints) {
-    if (baseline.version === 1)
-      remaining.set(key, 1);
-    if (baseline.version === BASELINE_VERSION) {
-      const count = baseline.counts?.[key] ?? 1;
-      if (Number.isSafeInteger(count) && count > 0)
-        remaining.set(key, count);
-    }
-  }
-  const newFindings = [];
-  const suppressed = [];
-  for (const f of findings) {
-    const key = fingerprintFinding(f);
-    const left = remaining.get(key) ?? 0;
-    if (left > 0) {
-      remaining.set(key, left - 1);
-      suppressed.push(f);
-    } else
-      newFindings.push(f);
-  }
-  return { newFindings, suppressed };
-}
-function parseBaseline(text, path10) {
-  const label = `baseline file "${path10}"`;
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error(`${label} is not valid JSON`);
-  }
-  const obj = parsed;
-  if (!Array.isArray(obj?.fingerprints) || !obj.fingerprints.every((x) => typeof x === "string")) {
-    throw new Error(`${label} is missing a string "fingerprints" array`);
-  }
-  const { version = 1, fingerprints, counts } = obj;
-  if (version !== 1 && version !== BASELINE_VERSION) {
-    throw new Error(`${label} has an unsupported version`);
-  }
-  if (counts === void 0)
-    return { version, fingerprints };
-  const keys = new Set(fingerprints);
-  if (version !== BASELINE_VERSION || !counts || typeof counts !== "object" || Array.isArray(counts) || Object.entries(counts).some(([key, n]) => !keys.has(key) || !Number.isSafeInteger(n) || n < 1)) {
-    throw new Error(`${label} has invalid occurrence counts`);
-  }
-  return { version, fingerprints, counts };
-}
-async function loadBaseline(path10, options = {}) {
-  const empty = { version: BASELINE_VERSION, fingerprints: [] };
-  let text;
-  try {
-    text = await readFile3(path10, "utf8");
-  } catch (cause) {
-    if (options.strict) {
-      const detail = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(`could not read baseline file "${path10}": ${detail}`, { cause });
-    }
-    return empty;
-  }
-  try {
-    return parseBaseline(text, path10);
-  } catch (cause) {
-    if (options.strict)
-      throw cause;
-    return empty;
-  }
-}
-async function saveBaseline(path10, findings) {
-  const baseline = baselineFromFindings(findings);
-  await writeFile2(path10, `${JSON.stringify(baseline, null, 2)}
-`, "utf8");
-  return baseline;
-}
-var BASELINE_VERSION;
-var init_baseline = __esm({
-  "../core/dist/baseline.js"() {
-    "use strict";
-    BASELINE_VERSION = 2;
-  }
-});
-
 // ../core/dist/remediate-pipeline.js
 var SINK_MODULES, NEW_SINK_RE, NEW_SINK_LINE_RE;
 var init_remediate_pipeline = __esm({
@@ -10302,14 +11118,16 @@ async function scanParallel(options) {
   if (rootStat.isFile() || options.detectors || options.cacheFile) {
     return scan(options);
   }
+  if (options.detectorPacks)
+    compileDetectorPacks(options.detectorPacks);
   const files = [];
-  let unreadable = 0;
-  for await (const file of walkFilesSized(options.root, options, () => {
-    unreadable += 1;
+  const skipped = emptySkips();
+  for await (const file of walkFilesSized(options.root, options, (reason) => {
+    skipped[reason]++;
   })) {
     files.push(file);
   }
-  const fallback = () => scanWithFiles(options, { files, unreadable });
+  const fallback = () => scanWithFiles(options, { files, skipped });
   if (options.signal?.aborted)
     throw new AbortError();
   if (typeof options.maxFiles === "number" && files.length > options.maxFiles) {
@@ -10339,7 +11157,8 @@ async function scanParallel(options) {
     deps: options.dependencies !== false,
     scanMinified: options.scanMinified === true,
     // Plain string array — structured-cloneable, so it crosses the worker boundary.
-    disabledRules: options.disabledRules
+    disabledRules: options.disabledRules,
+    detectorPacks: options.detectorPacks
   };
   let results;
   try {
@@ -10350,15 +11169,19 @@ async function scanParallel(options) {
     return fallback();
   }
   const merged = mergeChunkResults(results);
+  skipped.unreadable += merged.unreadable ?? 0;
+  skipped.generated += merged.skippedMinified ?? 0;
   const inventory = buildInventory(merged.findings, merged.assets);
   const finishedAt = /* @__PURE__ */ new Date();
   return {
     root: options.root,
+    scope: scanScope(options),
     findings: merged.findings,
     filesScanned: merged.filesScanned,
     analyzedFiles: merged.analyzedFiles,
+    coverage: scanCoverage(merged.filesScanned, merged.analyzedFiles, toggles, skipped, merged.findings),
     diagnostics: {
-      unreadable: unreadable + (merged.unreadable ?? 0),
+      unreadable: skipped.unreadable,
       skippedMinified: merged.skippedMinified ?? 0
     },
     inventory,
@@ -10462,12 +11285,15 @@ var DEFAULT_PARALLEL_THRESHOLD_BYTES, DEFAULT_PARALLEL_FILE_THRESHOLD, DEFAULT_C
 var init_parallel = __esm({
   "../core/dist/parallel.js"() {
     "use strict";
+    init_plugins();
+    init_coverage();
     init_walk();
     init_inventory_scan();
     init_inventory();
     init_scan();
     init_errors();
     init_version();
+    init_scope();
     DEFAULT_PARALLEL_THRESHOLD_BYTES = 2 * 1024 * 1024;
     DEFAULT_PARALLEL_FILE_THRESHOLD = 200;
     DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024;
@@ -10732,10 +11558,10 @@ function computeHndl(findings, map) {
     summary
   };
 }
-function stripInlineComment(text) {
+function stripInlineComment(text3) {
   let quote;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = 0; i < text3.length; i++) {
+    const ch = text3[i];
     if (quote) {
       if (ch === quote)
         quote = void 0;
@@ -10745,15 +11571,15 @@ function stripInlineComment(text) {
       quote = ch;
       continue;
     }
-    if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]))) {
-      return text.slice(0, i);
+    if (ch === "#" && (i === 0 || /\s/.test(text3[i - 1]))) {
+      return text3.slice(0, i);
     }
   }
-  return text;
+  return text3;
 }
-function tokenizeYaml(text, file) {
+function tokenizeYaml(text3, file) {
   const lines = [];
-  const raw = text.split(/\r?\n/);
+  const raw = text3.split(/\r?\n/);
   for (let i = 0; i < raw.length; i++) {
     const line = raw[i];
     if (line.includes("	")) {
@@ -10831,8 +11657,8 @@ function parseFlowList(body, file, n) {
     out.push(last);
   return out.filter((t) => t !== "").map((t) => parseScalar(t));
 }
-function parseYaml(text, file) {
-  const lines = tokenizeYaml(text, file);
+function parseYaml(text3, file) {
+  const lines = tokenizeYaml(text3, file);
   if (lines.length === 0)
     return {};
   function parseNode(i, indent) {
@@ -10920,8 +11746,8 @@ function asStringList(v, what, file) {
   }
   return v;
 }
-function parseHndlMap(text, file = HNDL_FILENAME) {
-  const root = parseYaml(text, file);
+function parseHndlMap(text3, file = HNDL_FILENAME) {
+  const root = parseYaml(text3, file);
   if (!isObject(root)) {
     throw new HndlError(`hndl.yml must be a mapping at the top level`, file);
   }
@@ -10998,13 +11824,13 @@ function parseHndlMap(text, file = HNDL_FILENAME) {
 async function loadHndlMap(root) {
   const base = path5.basename(root);
   const file = base === HNDL_FILENAME || base.endsWith(".yml") || base.endsWith(".yaml") ? path5.resolve(root) : path5.resolve(root, HNDL_FILENAME);
-  let text;
+  let text3;
   try {
-    text = await readFile4(file, "utf8");
+    text3 = await readFile4(file, "utf8");
   } catch {
     throw new HndlError(`hndl.yml not found: ${file} (run "qscan hndl init" to scaffold one)`, file);
   }
-  return { map: parseHndlMap(text, file), path: file };
+  return { map: parseHndlMap(text3, file), path: file };
 }
 var HNDL_MODEL_VERSION, HNDL_FILENAME, CLASSIFICATIONS, HNDL_SCOPES, SEVERITY_VULNERABILITY, CONFIDENCE_WEIGHT, CLASSIFICATION_SENSITIVITY, NON_HNDL_DISCOUNT, DEFAULT_QUANTUM_THREAT_YEARS, DEFAULT_MIGRATION_HORIZON_YEARS, DEFAULT_UNBOUND_CLASSIFICATION, HndlError, TOP_EXPOSURES, scopeIndex, globCache;
 var init_hndl = __esm({
@@ -11094,12 +11920,12 @@ function firstString(v) {
 function parseCargoAudit(json) {
   const root = asRecord(json);
   const vulns = asRecord(root?.vulnerabilities);
-  const list = vulns?.list;
-  if (!Array.isArray(list) || vulns?.count !== void 0 && vulns.count !== list.length) {
+  const list2 = vulns?.list;
+  if (!Array.isArray(list2) || vulns?.count !== void 0 && vulns.count !== list2.length) {
     throw new Error("invalid cargo audit vulnerabilities");
   }
   const out = [];
-  for (const item of list) {
+  for (const item of list2) {
     const rec = asRecord(item);
     const advisory = asRecord(rec?.advisory);
     const pkg = asRecord(rec?.package);
@@ -11133,11 +11959,11 @@ function parsePipAudit(json) {
     const version = str(dep.version);
     for (const v of dep.vulns) {
       const vuln = asRecord(v);
-      const id = str(vuln?.id) || firstString(vuln?.aliases);
-      if (!vuln || !id)
+      const id2 = str(vuln?.id) || firstString(vuln?.aliases);
+      if (!vuln || !id2)
         throw new Error("missing pip-audit advisory identity");
       out.push({
-        id,
+        id: id2,
         package: name,
         version,
         summary: str(vuln.description) || "security advisory",
@@ -11174,11 +12000,11 @@ function parseNpmAudit(json) {
       if (!adv)
         throw new Error("invalid npm audit source");
       const url = str(adv.url);
-      const id = ghsaFrom(url) || (adv.source !== void 0 ? `npm-advisory-${str(adv.source)}` : url);
-      if (!id)
+      const id2 = ghsaFrom(url) || (adv.source !== void 0 ? `npm-advisory-${str(adv.source)}` : url);
+      if (!id2)
         throw new Error("missing npm advisory identity");
       out.push({
-        id,
+        id: id2,
         package: str(adv.name) || name,
         version: range,
         summary: str(adv.title) || "security advisory",
@@ -11249,13 +12075,13 @@ function advisoryFinding(rec, manifest) {
 async function scanAdvisories(root, opts = {}) {
   const timeout = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_BUFFER;
-  const list = opts.listDir ?? ((dir) => readdir2(dir));
+  const list2 = opts.listDir ?? ((dir) => readdir2(dir));
   const exec3 = opts.exec ?? ((command, args, options) => execFileAsync2(command, args, { ...options, windowsHide: true }));
   const findings = [];
   const diagnostics = [];
   let entries;
   try {
-    entries = await list(root);
+    entries = await list2(root);
   } catch {
     diagnostics.push("could not list project manifests, dependency audit skipped");
     return { findings, diagnostics };
@@ -11495,33 +12321,6 @@ var init_provenance = __esm({
   }
 });
 
-// ../core/dist/severity.js
-function severityRank(s) {
-  const i = SEVERITY_ORDER.indexOf(s);
-  return i < 0 ? SEVERITY_ORDER.length : i;
-}
-function meetsThreshold(severity, threshold) {
-  return severityRank(severity) <= severityRank(threshold);
-}
-function sarifLevel(severity) {
-  switch (severity) {
-    case "critical":
-    case "high":
-      return "error";
-    case "medium":
-      return "warning";
-    default:
-      return "note";
-  }
-}
-var SEVERITY_ORDER;
-var init_severity = __esm({
-  "../core/dist/severity.js"() {
-    "use strict";
-    SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"];
-  }
-});
-
 // ../core/dist/report.js
 function exposureFor(f, hndl) {
   if (!hndl)
@@ -11687,13 +12486,15 @@ function toSarif(result, opts) {
       informationUri: "https://cwe.mitre.org/",
       organization: "MITRE",
       shortDescription: { text: "The MITRE Common Weakness Enumeration" },
-      taxa: [...cweTaxa].sort().map((id) => ({
-        id,
-        helpUri: `https://cwe.mitre.org/data/definitions/${id.replace(/^CWE-/, "")}.html`
+      taxa: [...cweTaxa].sort().map((id2) => ({
+        id: id2,
+        helpUri: `https://cwe.mitre.org/data/definitions/${id2.replace(/^CWE-/, "")}.html`
       }))
     }
   ] : [];
   const runProperties = {};
+  if (result.coverage)
+    runProperties.coverage = result.coverage;
   if (opts?.hndl)
     runProperties.hndl = hndlSummaryBlock(opts.hndl);
   if (opts?.mandate)
@@ -11741,11 +12542,13 @@ function toJson(result, opts) {
     startedAt: result.startedAt,
     finishedAt: result.finishedAt,
     filesScanned: result.filesScanned,
+    ...result.scope ? { scope: result.scope } : {},
+    ...result.coverage ? { coverage: result.coverage } : {},
     ...result.analyzedFiles !== void 0 ? { analyzedFiles: result.analyzedFiles } : {},
     ...result.diagnostics ? { diagnostics: result.diagnostics } : {},
     inventory: {
       readinessScore: result.inventory.readinessScore,
-      ...result.inventory.readinessScore === null ? { readinessStatus: "unknown" } : {},
+      ...result.inventory.readinessScore === null || result.coverage?.status === "empty" ? { readinessStatus: "unknown" } : result.coverage?.status === "partial" ? { readinessStatus: "partial" } : {},
       hndlCount: result.inventory.hndlCount,
       bySeverity: result.inventory.bySeverity,
       byCategory: result.inventory.byCategory,
@@ -11828,6 +12631,7 @@ var SARIF_SCHEMA, INFORMATION_URI;
 var init_report = __esm({
   "../core/dist/report.js"() {
     "use strict";
+    init_coverage();
     init_inventory();
     init_version();
     init_severity();
@@ -11861,22 +12665,22 @@ function classifyAsset(f) {
     return { assetType: "protocol", discriminator: "tls", protocolType: "tls" };
   }
   if (f.category === "certificate") {
-    const id = f.ruleId.toLowerCase();
-    if (id.includes("private-key") || id.includes("keystore")) {
+    const id2 = f.ruleId.toLowerCase();
+    if (id2.includes("private-key") || id2.includes("keystore")) {
       return {
         assetType: "related-crypto-material",
         discriminator: "private-key",
         materialType: "private-key"
       };
     }
-    if (id.includes("public-key")) {
+    if (id2.includes("public-key")) {
       return {
         assetType: "related-crypto-material",
         discriminator: "public-key",
         materialType: "public-key"
       };
     }
-    if (id.includes("message")) {
+    if (id2.includes("message")) {
       return {
         assetType: "related-crypto-material",
         discriminator: "ciphertext",
@@ -11887,8 +12691,19 @@ function classifyAsset(f) {
   }
   return { assetType: "algorithm", discriminator: primitiveFor(f.category) };
 }
-function isQuantumVulnerable(_algorithm) {
-  return true;
+function inventoryPrimitive(asset) {
+  switch (asset.kind) {
+    case "key-agreement":
+      return "key-agree";
+    case "symmetric":
+      if (/^(?:AES(?:-\d+)?|3DES)$/i.test(asset.algorithm))
+        return "block-cipher";
+      if (/^(?:ChaCha20|RC4)$/i.test(asset.algorithm))
+        return "stream-cipher";
+      return "other";
+    default:
+      return asset.kind;
+  }
 }
 function classicalSecurityLevelFor(algorithm) {
   switch (algorithm) {
@@ -11911,24 +12726,81 @@ function classicalSecurityLevelFor(algorithm) {
 function bomRef(key) {
   return `crypto:${createHash3("sha256").update(key, "utf8").digest("hex").slice(0, 16)}`;
 }
-function toCbom(result) {
-  const groups = /* @__PURE__ */ new Map();
+function locationOf({ file, line }) {
+  return `${file}:${line}`;
+}
+function groupAssets(result) {
+  const groups2 = /* @__PURE__ */ new Map();
+  const covered = /* @__PURE__ */ new Map();
   for (const f of result.findings) {
     const algorithm = f.algorithm ?? "unknown";
     const cls = classifyAsset(f);
     const key = `${cls.assetType}|${algorithm}|${cls.discriminator}`;
-    let g = groups.get(key);
-    if (!g) {
-      g = { ...cls, algorithm, findings: [] };
-      groups.set(key, g);
-    }
-    g.findings.push(f);
+    const group = groups2.get(key) ?? { ...cls, algorithm, findings: [] };
+    group.findings.push(f);
+    groups2.set(key, group);
+    const seen = covered.get(algorithm) ?? { count: 0, sites: /* @__PURE__ */ new Set() };
+    seen.count++;
+    seen.sites.add(locationOf(f.location));
+    covered.set(algorithm, seen);
   }
-  const components = [...groups.entries()].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(([key, g]) => {
-    const occurrences = g.findings.map((f) => ({
-      location: `${f.location.file}:${f.location.line}`,
-      ...f.cwe ? { additionalContext: f.cwe } : {}
-    })).sort((a, b) => a.location < b.location ? -1 : a.location > b.location ? 1 : 0);
+  for (const asset of result.inventory.assets ?? []) {
+    const { algorithm } = asset;
+    const seen = asset.posture === "quantum-vulnerable" ? covered.get(algorithm) : void 0;
+    const locations = seen ? asset.locations.filter((loc) => !seen.sites.has(locationOf(loc))) : asset.locations;
+    const count2 = Math.max(asset.count - (seen?.count ?? 0), locations.length);
+    if (!count2)
+      continue;
+    const discriminator = inventoryPrimitive(asset);
+    const key = asset.parameterSet ? JSON.stringify(["algorithm", algorithm, discriminator, asset.parameterSet]) : `algorithm|${algorithm}|${discriminator}`;
+    const group = groups2.get(key) ?? {
+      assetType: "algorithm",
+      algorithm,
+      discriminator,
+      findings: []
+    };
+    const prior = group.observed;
+    group.observed = {
+      ...asset,
+      count: count2 + (prior?.count ?? 0),
+      locations: [...prior?.locations ?? [], ...locations]
+    };
+    groups2.set(key, group);
+  }
+  return groups2;
+}
+function componentAlgorithm({ algorithm, observed }) {
+  const parameter = observed?.parameterSet;
+  if (!parameter || algorithm.endsWith("-" + parameter) || algorithm === parameter + " (hybrid)")
+    return algorithm;
+  if (algorithm === "SHA-2 (384/512)")
+    return `SHA-${parameter}`;
+  const suffix = " (pre-standard)";
+  if (algorithm.endsWith(suffix))
+    return `${algorithm.slice(0, -suffix.length)}-${parameter}${suffix}`;
+  return `${algorithm}-${parameter}`;
+}
+function toCbom(result) {
+  const groups2 = groupAssets(result);
+  const components = [...groups2.entries()].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(([key, g]) => {
+    const sites = /* @__PURE__ */ new Map();
+    for (const { location, cwe } of g.findings) {
+      const site = locationOf(location);
+      const code = cwe && /^CWE-\d+$/.test(cwe) ? cwe : "";
+      if (!sites.has(site) || code > sites.get(site))
+        sites.set(site, code);
+    }
+    for (const loc of g.observed?.locations ?? []) {
+      const site = locationOf(loc);
+      if (!sites.has(site))
+        sites.set(site, "");
+    }
+    const occurrences = [...sites.keys()].sort().map((location) => ({
+      location,
+      ...sites.get(location) ? { additionalContext: sites.get(location) } : {}
+    }));
+    const posture = g.findings.length ? "quantum-vulnerable" : g.observed.posture;
+    const count2 = g.findings.length + (g.observed?.count ?? 0);
     const anyHndl = g.findings.some((f) => f.hndl);
     let typeProps;
     let label;
@@ -11952,15 +12824,15 @@ function toCbom(result) {
         typeProps = {
           algorithmProperties: {
             primitive: g.discriminator,
-            parameterSetIdentifier: g.algorithm,
-            executionEnvironment: "software-plain-ram",
-            classicalSecurityLevel: classicalSecurityLevelFor(g.algorithm),
-            nistQuantumSecurityLevel: 0,
-            cryptoFunctions: g.discriminator === "signature" ? ["sign", "verify"] : g.discriminator === "kem" ? ["encapsulate", "decapsulate"] : (
-              // CycloneDX 1.6 has no "keyagree" cryptoFunction; "other" is
-              // the valid value for a key-agreement primitive.
-              ["other"]
-            )
+            ...g.observed?.parameterSet ? { parameterSetIdentifier: g.observed.parameterSet } : {},
+            // Inventory mentions alone cannot establish execution environment,
+            // security strength or the operations the application performed.
+            ...g.findings.length ? {
+              executionEnvironment: "software-plain-ram",
+              classicalSecurityLevel: classicalSecurityLevelFor(g.algorithm),
+              nistQuantumSecurityLevel: 0,
+              cryptoFunctions: g.discriminator === "signature" ? ["sign", "verify"] : g.discriminator === "kem" ? ["encapsulate", "decapsulate"] : ["other"]
+            } : {}
           }
         };
         label = g.discriminator;
@@ -11969,7 +12841,7 @@ function toCbom(result) {
     return {
       type: "cryptographic-asset",
       "bom-ref": bomRef(key),
-      name: `${g.algorithm} (${label})`,
+      name: `${componentAlgorithm(g)} (${label})`,
       cryptoProperties: {
         assetType: g.assetType,
         ...typeProps
@@ -11981,14 +12853,17 @@ function toCbom(result) {
       properties: [
         {
           name: "quantakrypto:quantumVulnerable",
-          value: String(isQuantumVulnerable(g.algorithm))
+          value: String(posture === "quantum-vulnerable")
         },
+        { name: "quantakrypto:posture", value: posture },
+        { name: COUNT_PROP, value: String(count2) },
         { name: "quantakrypto:harvestNowDecryptLater", value: String(anyHndl) }
       ],
       evidence: { occurrences }
     };
   });
-  const serial = `urn:uuid:${stableUuid(result)}`;
+  const findingIds = result.findings.map((f) => JSON.stringify([f.ruleId, f.location.file, f.location.line, f.location.column ?? 0])).sort();
+  const serial = cbomSerial([result.root, result.toolVersion || VERSION, components, findingIds]);
   return {
     bomFormat: "CycloneDX",
     specVersion: "1.6",
@@ -12014,28 +12889,31 @@ function toCbom(result) {
     components
   };
 }
-function stableUuid(result) {
-  const hash = createHash3("sha256").update(`${result.root}|${result.toolVersion}`, "utf8");
-  for (const f of result.findings) {
-    hash.update(`
-${f.ruleId}@${f.location.file}:${f.location.line}:${f.location.column ?? 0}`);
-  }
-  const h = hash.digest("hex");
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+function cbomSerial(content) {
+  const h = createHash3("sha256").update(JSON.stringify(content), "utf8").digest("hex");
+  return `urn:uuid:${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
+var COUNT_PROP;
 var init_cbom = __esm({
   "../core/dist/cbom.js"() {
     "use strict";
     init_version();
+    COUNT_PROP = "quantakrypto:occurrenceCount";
   }
 });
 
 // ../core/dist/cbom-merge.js
-import { createHash as createHash4 } from "node:crypto";
 function occurrencesOf(c) {
   const ev = c.evidence;
   const occ = ev?.occurrences;
-  return Array.isArray(occ) ? occ : [];
+  if (!Array.isArray(occ))
+    return [];
+  return occ.map(({ location, line, offset, additionalContext }) => ({
+    location,
+    ...line !== void 0 ? { line } : {},
+    ...offset !== void 0 ? { offset } : {},
+    ...additionalContext && /^CWE-\d+$/.test(additionalContext) ? { additionalContext } : {}
+  }));
 }
 function hndlOf(c) {
   const prop = c.properties?.find((p) => p.name === HNDL_PROP);
@@ -12043,23 +12921,27 @@ function hndlOf(c) {
     return prop.value === "true";
   return c.cryptoProperties?.harvestNowDecryptLater === true;
 }
-function withHndl(props, value) {
-  const rest = (props ?? []).filter((p) => p.name !== HNDL_PROP);
-  return [...rest, { name: HNDL_PROP, value: String(value) }];
+function countOf(c, fallback) {
+  const count2 = Number(c.properties?.find((p) => p.name === COUNT_PROP)?.value);
+  return Number.isSafeInteger(count2) && count2 >= fallback ? count2 : fallback;
 }
 function mergeOccurrences(a, b) {
   const byLoc = /* @__PURE__ */ new Map();
-  for (const o of [...a, ...b])
-    if (!byLoc.has(o.location))
-      byLoc.set(o.location, o);
-  return [...byLoc.values()].sort((x, y) => x.location < y.location ? -1 : x.location > y.location ? 1 : 0);
+  for (const o of [...a, ...b]) {
+    const key = JSON.stringify([o.location, o.line, o.offset]);
+    if (!byLoc.has(key))
+      byLoc.set(key, o);
+  }
+  return [...byLoc.values()].sort((x, y) => x.location < y.location ? -1 : x.location > y.location ? 1 : (x.line ?? -1) - (y.line ?? -1) || (x.offset ?? -1) - (y.offset ?? -1));
 }
 function mergeCboms(boms) {
   const byRef = /* @__PURE__ */ new Map();
   const toolComponents = [];
   const toolSeen = /* @__PURE__ */ new Set();
   const roots = [];
-  for (const bom of boms) {
+  const ordered = [...boms].sort((a, b) => (a.serialNumber ?? "").localeCompare(b.serialNumber ?? ""));
+  const contributors = /* @__PURE__ */ new Set();
+  for (const bom of ordered) {
     const tools = bom.metadata?.tools?.components;
     if (Array.isArray(tools)) {
       for (const t of tools) {
@@ -12076,29 +12958,43 @@ function mergeCboms(boms) {
       roots.push(root);
     for (const c of bom.components ?? []) {
       const ref = c["bom-ref"];
+      const occurrences = mergeOccurrences([], occurrencesOf(c));
+      const contributor = JSON.stringify([ref, root, c.properties, hndlOf(c), occurrences]);
+      if (contributors.has(contributor))
+        continue;
+      contributors.add(contributor);
       const existing = byRef.get(ref);
       if (!existing) {
         byRef.set(ref, {
           ...c,
           cryptoProperties: { ...c.cryptoProperties },
           properties: c.properties ? [...c.properties] : void 0,
-          evidence: { occurrences: occurrencesOf(c) }
+          evidence: { occurrences }
         });
       } else {
-        const merged = mergeOccurrences(occurrencesOf(existing), occurrencesOf(c));
+        const previous = occurrencesOf(existing);
+        const merged = mergeOccurrences(previous, occurrences);
+        const overlap = previous.length + occurrences.length - merged.length;
+        const priorCount = countOf(existing, previous.length);
+        const nextCount = countOf(c, occurrences.length);
+        const count2 = overlap > 0 ? Math.max(priorCount, nextCount, merged.length) : priorCount + nextCount;
+        const hndl = hndlOf(existing) || hndlOf(c);
         existing.evidence = { occurrences: merged };
-        existing.properties = withHndl(existing.properties, hndlOf(existing) || hndlOf(c));
+        existing.properties = [
+          ...(existing.properties ?? []).filter((p) => p.name !== HNDL_PROP && p.name !== COUNT_PROP),
+          { name: COUNT_PROP, value: String(count2) },
+          { name: HNDL_PROP, value: String(hndl) }
+        ];
       }
     }
   }
   const components = [...byRef.values()].sort((a, b) => a["bom-ref"] < b["bom-ref"] ? -1 : a["bom-ref"] > b["bom-ref"] ? 1 : 0);
-  const serialSeed = components.map((c) => `${c["bom-ref"]}#${occurrencesOf(c).map((o) => o.location).join(",")}`).join("|") + `|${roots.join(",")}`;
-  const h = createHash4("sha256").update(serialSeed, "utf8").digest("hex");
-  const serial = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+  roots.sort();
+  const serialNumber = cbomSerial([roots, components]);
   return {
     bomFormat: "CycloneDX",
     specVersion: "1.6",
-    serialNumber: `urn:uuid:${serial}`,
+    serialNumber,
     version: 1,
     metadata: {
       tools: { components: toolComponents },
@@ -12115,27 +13011,28 @@ var HNDL_PROP;
 var init_cbom_merge = __esm({
   "../core/dist/cbom-merge.js"() {
     "use strict";
+    init_cbom();
     HNDL_PROP = "quantakrypto:harvestNowDecryptLater";
   }
 });
 
 // ../core/dist/vex.js
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 function productId(f) {
   return `file:${f.location.file}#L${f.location.line}`;
 }
 function toOpenVex(result, opts = {}) {
   const byRule = /* @__PURE__ */ new Map();
   for (const f of result.findings) {
-    const list = byRule.get(f.ruleId);
-    if (list)
-      list.push(f);
+    const list2 = byRule.get(f.ruleId);
+    if (list2)
+      list2.push(f);
     else
       byRule.set(f.ruleId, [f]);
   }
   const statements = [...byRule.entries()].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(([ruleId, findings]) => {
     const first = findings[0];
-    const products = [...new Set(findings.map(productId))].sort().map((id2) => ({ "@id": id2 }));
+    const products = [...new Set(findings.map(productId))].sort().map((id3) => ({ "@id": id3 }));
     const triaged = findings.filter((f) => f.triage).sort((a, b) => (b.triage?.exposureScore ?? 0) - (a.triage?.exposureScore ?? 0))[0]?.triage;
     const statement = {
       vulnerability: {
@@ -12151,15 +13048,15 @@ function toOpenVex(result, opts = {}) {
     }
     return statement;
   });
-  const digest = createHash5("sha256").update(`${result.root}|${result.toolVersion}`, "utf8");
+  const digest2 = createHash4("sha256").update(`${result.root}|${result.toolVersion}`, "utf8");
   for (const s of statements) {
-    digest.update(`
+    digest2.update(`
 ${s.vulnerability.name}|${s.products.map((p) => p["@id"]).join(",")}|${s.status_notes ?? ""}`);
   }
-  const id = `https://quantakrypto.com/vex/${digest.digest("hex").slice(0, 16)}`;
+  const id2 = `https://quantakrypto.com/vex/${digest2.digest("hex").slice(0, 16)}`;
   return {
     "@context": "https://openvex.dev/ns/v0.2.0",
-    "@id": id,
+    "@id": id2,
     author: opts.author ?? "qScan",
     timestamp: result.finishedAt,
     version: 1,
@@ -12322,7 +13219,7 @@ function parseCryptoPolicy(raw) {
   }
   const obj = raw;
   const validFamilies = new Set(ALGORITHM_FAMILIES);
-  const list = (key) => {
+  const list2 = (key) => {
     const v = obj[key];
     if (v === void 0)
       return void 0;
@@ -12351,9 +13248,9 @@ function parseCryptoPolicy(raw) {
   }
   return {
     ...obj.name !== void 0 ? { name: obj.name } : {},
-    ...list("permitted") ? { permitted: list("permitted") } : {},
-    ...list("prohibited") ? { prohibited: list("prohibited") } : {},
-    ...list("inTransition") ? { inTransition: list("inTransition") } : {},
+    ...list2("permitted") ? { permitted: list2("permitted") } : {},
+    ...list2("prohibited") ? { prohibited: list2("prohibited") } : {},
+    ...list2("inTransition") ? { inTransition: list2("inTransition") } : {},
     ...obj.transitionDeadline !== void 0 ? { transitionDeadline: obj.transitionDeadline } : {},
     ...defaultVerdict !== void 0 ? { defaultVerdict } : {}
   };
@@ -12378,7 +13275,7 @@ var init_policy = __esm({
 });
 
 // ../core/dist/evidence.js
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 function canonicalize(value) {
   if (Array.isArray(value))
     return value.map(canonicalize);
@@ -12411,6 +13308,7 @@ function buildReadinessReport(result, opts = {}) {
       scannedRoot: result.root
     },
     tool: { name: "qScan", version: VERSION },
+    ...result.coverage ? { coverage: result.coverage } : {},
     inventory: {
       ...result.inventory,
       ...result.inventory.assets ? { assets: reportAssets(result.inventory.assets) } : {}
@@ -12419,7 +13317,7 @@ function buildReadinessReport(result, opts = {}) {
     ...policyMapping ? { policyMapping } : {},
     ...mandateMapping ? { mandateMapping } : {}
   };
-  const contentHash = "sha256:" + createHash6("sha256").update(JSON.stringify(canonicalize(hashableBody))).digest("hex");
+  const contentHash = "sha256:" + createHash5("sha256").update(JSON.stringify(canonicalize(hashableBody))).digest("hex");
   return {
     ...hashableBody,
     subject: { ...hashableBody.subject, scanTimeUtc: result.finishedAt },
@@ -12430,13 +13328,13 @@ function buildReadinessReport(result, opts = {}) {
 async function signReadinessReport(report2, opts) {
   const payload = report2.attestation.contentHash;
   const signature = opts.signer ? await opts.signer.sign(payload) : report2.attestation.signature;
-  const timestamp = opts.timestamper ? await opts.timestamper.sign(payload) : report2.attestation.timestamp;
+  const timestamp2 = opts.timestamper ? await opts.timestamper.sign(payload) : report2.attestation.timestamp;
   return {
     ...report2,
     attestation: {
       ...report2.attestation,
       signature,
-      timestamp,
+      timestamp: timestamp2,
       ...opts.signer ? { signedWith: opts.signer.label } : {},
       ...opts.timestamper ? { timestampedWith: opts.timestamper.label } : {}
     }
@@ -12454,7 +13352,7 @@ var init_evidence = __esm({
 
 // ../core/dist/mandates.js
 function assertKnownMandates(ids) {
-  const unknown = ids.filter((id) => !MANDATES[id]);
+  const unknown = ids.filter((id2) => !MANDATES[id2]);
   if (unknown.length > 0) {
     throw new Error(`unknown mandate id(s): ${unknown.join(", ")}; known mandates: ${mandateIds().join(", ")}`);
   }
@@ -12654,7 +13552,7 @@ var init_mandates = __esm({
       }
     };
     mandateIds = () => Object.keys(MANDATES);
-    getMandate = (id) => MANDATES[id];
+    getMandate = (id2) => MANDATES[id2];
     MONTH_MS = 26298e5;
     STATUS_RANK = {
       conformant: 0,
@@ -12666,8 +13564,8 @@ var init_mandates = __esm({
 });
 
 // ../core/dist/standards-profiles.js
-function getStandardsProfile(id) {
-  return STANDARDS_PROFILES[id];
+function getStandardsProfile(id2) {
+  return STANDARDS_PROFILES[id2];
 }
 var STANDARDS_PROFILES;
 var init_standards_profiles = __esm({
@@ -12744,13 +13642,185 @@ var init_standards_profiles = __esm({
   }
 });
 
+// ../core/dist/bounded-json.js
+function parseBoundedJson(raw, maxBytes = 1048576, maxDepth = 16) {
+  if (!(raw instanceof Uint8Array) || raw.byteLength > maxBytes) {
+    throw new Error(`JSON input must be bytes, at most ${maxBytes} bytes`);
+  }
+  const text3 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
+  const stack = [];
+  for (let i = 0; i < text3.length; i++) {
+    const c = text3[i];
+    if (c === "{" || c === "[") {
+      if (stack.length >= maxDepth)
+        throw new Error(`JSON nesting exceeds ${maxDepth}`);
+      stack.push(/* @__PURE__ */ new Set());
+    } else if (c === "}" || c === "]") {
+      stack.pop();
+    } else if (c === '"') {
+      const start = i;
+      while (++i < text3.length && text3[i] !== '"') {
+        if (text3[i] === "\\")
+          i++;
+      }
+      const end = i + 1;
+      while (/\s/.test(text3[i + 1]))
+        i++;
+      const names = stack.at(-1);
+      if (text3[i + 1] === ":" && names) {
+        const key = JSON.parse(text3.slice(start, end));
+        if (names.has(key))
+          throw new Error("duplicate JSON member");
+        names.add(key);
+      }
+    }
+  }
+  return JSON.parse(text3, (_key, value) => {
+    if (typeof value === "number" && !Number.isFinite(value))
+      throw new Error("non-finite JSON number");
+    if (typeof value === "string" && /[\ud800-\udfff]/u.test(value))
+      throw new Error("invalid Unicode scalar");
+    return value;
+  });
+}
+var init_bounded_json = __esm({
+  "../core/dist/bounded-json.js"() {
+    "use strict";
+  }
+});
+
+// ../core/dist/crypto-agility-v2.js
+function record(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function shape(required, optional) {
+  return (value, path10) => {
+    if (!record(value))
+      throw new Error(`${path10} must be an object`);
+    const fields = { ...required, ...optional };
+    for (const key of Object.keys(value)) {
+      if (!Object.hasOwn(fields, key))
+        throw new Error(`unexpected field in ${path10}`);
+    }
+    const result = {};
+    for (const [key, read] of Object.entries(fields)) {
+      if (Object.hasOwn(value, key))
+        result[key] = read(value[key], path10 + "." + key);
+      else if (Object.hasOwn(required, key))
+        throw new Error(`missing ${path10}.${key}`);
+    }
+    return result;
+  };
+}
+function choices(...values) {
+  return (value, path10) => {
+    if (!values.includes(value))
+      throw new Error(`${path10} must be one of ${values.join(", ")}`);
+    return value;
+  };
+}
+function list(read, min = 0, max = 256) {
+  return (value, path10) => {
+    if (!Array.isArray(value) || value.length < min || value.length > max)
+      throw new Error(`${path10} must have ${min} to ${max} entries`);
+    return Array.from(value, (item, i) => read(item, `${path10}[${i}]`));
+  };
+}
+function checkUri(value, path10) {
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(value) || /[^\x21-\x7e]|[<>"{}|\\^\x60]|%(?![0-9a-f]{2})/i.test(value))
+    throw new Error(`invalid URI at ${path10}`);
+  new URL(value);
+  return value;
+}
+var text2, unique, timestamp, readProfiles, readDocument;
+var init_crypto_agility_v2 = __esm({
+  "../core/dist/crypto-agility-v2.js"() {
+    "use strict";
+    init_bounded_json();
+    init_crypto_agility();
+    init_severity();
+    text2 = (value, path10) => {
+      if (typeof value !== "string" || !value || [...value].length > 2048 || /[\ud800-\udfff]/u.test(value))
+        throw new Error(`${path10} must be a string of 1 to 2048 characters`);
+      return value;
+    };
+    unique = (value, path10) => {
+      const strings = list(text2)(value, path10);
+      if (new Set(strings).size !== strings.length)
+        throw new Error(`duplicate entry in ${path10}`);
+      return strings;
+    };
+    timestamp = (value, path10) => {
+      if (typeof value !== "string" || !/^(?!0000)\d{4}-\d\d-\d\dT\d\d:\d\d:[0-5]\d(?:\.\d{1,6})?Z$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 19) !== value.slice(0, 19))
+        throw new Error(`${path10} requires a UTC RFC3339 timestamp`);
+      return value;
+    };
+    readProfiles = list(shape({
+      id: text2,
+      endpointRole: choices("client", "server", "peer", "gateway"),
+      deviceClass: choices("browser", "mobile", "desktop", "server", "iot", "embedded", "industrial", "network", "other"),
+      protocol: text2,
+      keyEstablishment: unique,
+      authentication: unique,
+      fallback: choices("deny-classical", "allow-classical", "unknown")
+    }, { constraints: list(text2), evidenceIds: unique }), 1, 64);
+    readDocument = shape({
+      version: choices(2),
+      manifestType: choices("crypto-agility"),
+      generatedAt: timestamp,
+      expiresAt: timestamp,
+      subject: shape({ kind: choices("origin", "service", "repository", "artifact", "device-fleet"), id: text2 }, { environment: text2, commit: text2 }),
+      profiles: readProfiles,
+      observations: list(shape({
+        id: text2,
+        capability: text2,
+        value: choices("supported", "unsupported", "unknown"),
+        method: choices("observed", "inferred", "declared"),
+        observedAt: timestamp
+      }, { evidenceIds: unique })),
+      migration: list(shape({
+        id: text2,
+        usage: choices("key-establishment", "authentication", "signature", "encryption", "other"),
+        status: choices("unknown", "planned", "blocked", "in-progress", "validated", "deployed")
+      }, {
+        algorithm: text2,
+        target: text2,
+        deadline: timestamp,
+        profileIds: unique,
+        evidenceIds: unique,
+        blockers: list(text2)
+      }))
+    }, {
+      evidence: list(shape({
+        id: text2,
+        mediaType: text2,
+        subjectId: text2,
+        digest: shape({ algorithm: choices("sha-256", "sha-384", "sha-512"), value: text2 })
+      }, { uri: (v, p) => checkUri(text2(v, p), p) })),
+      policies: list(shape({ id: text2, scope: text2, source: text2 }, { effectiveAt: timestamp })),
+      exceptions: list(shape({ findingId: text2, reason: text2, expiresAt: timestamp }, { owner: text2 }))
+    });
+  }
+});
+
+// ../core/dist/dependency-inventory.js
+var init_dependency_inventory = __esm({
+  "../core/dist/dependency-inventory.js"() {
+    "use strict";
+    init_bounded_json();
+  }
+});
+
 // ../core/dist/index.js
 var init_dist = __esm({
   "../core/dist/index.js"() {
     "use strict";
     init_types();
+    init_plugins();
+    init_coverage();
     init_version();
     init_scan();
+    init_compare();
     init_verify();
     init_redact();
     init_triage();
@@ -12769,6 +13839,7 @@ var init_dist = __esm({
     init_hndl();
     init_walk();
     init_detect_utils();
+    init_inventory_scan();
     init_inventory();
     init_dependencies();
     init_advisories();
@@ -12786,6 +13857,9 @@ var init_dist = __esm({
     init_standards();
     init_standards_profiles();
     init_cwe();
+    init_bounded_json();
+    init_crypto_agility_v2();
+    init_dependency_inventory();
   }
 });
 
@@ -12849,8 +13923,8 @@ var init_validate = __esm({
 });
 
 // ../agent/dist/loop.js
-function tryParse(text) {
-  const m = text.match(/\{[\s\S]*\}/);
+function tryParse(text3) {
+  const m = text3.match(/\{[\s\S]*\}/);
   if (!m)
     return void 0;
   try {
@@ -12869,8 +13943,8 @@ Return ONLY JSON matching this schema:
 ${JSON.stringify(req.schema)}`;
   let user = baseUser;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const text = await call({ system, user });
-    const parsed = tryParse(text);
+    const text3 = await call({ system, user });
+    const parsed = tryParse(text3);
     const check = parsed !== void 0 ? validateAgainstSchema(parsed, req.schema) : { ok: false, error: "response was not JSON" };
     if (check.ok)
       return parsed;
@@ -13046,7 +14120,7 @@ var init_prompt = __esm({
 });
 
 // ../agent/dist/response-cache.js
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { readFile as readFile6, writeFile as writeFile3, mkdir as mkdir2, rename } from "node:fs/promises";
 import * as path8 from "node:path";
 import process2 from "node:process";
@@ -13054,8 +14128,8 @@ function cacheKey(parts) {
   return `${parts.promptVersion}|${parts.model}|${parts.contextLevel}|${parts.fingerprint}`;
 }
 function requestCacheKey(parts, request) {
-  const digest = createHash7("sha256").update(JSON.stringify(request)).digest("hex");
-  return `${cacheKey(parts)}|${digest}`;
+  const digest2 = createHash6("sha256").update(JSON.stringify(request)).digest("hex");
+  return `${cacheKey(parts)}|${digest2}`;
 }
 async function loadResponseCache(cacheFile) {
   let raw;
@@ -13346,14 +14420,39 @@ var init_triage_run = __esm({
 
 // src/main.ts
 init_dist();
-import { access, mkdir as mkdir3, readFile as readFile8, writeFile as writeFile4 } from "node:fs/promises";
-import { dirname as dirname5, isAbsolute, resolve as resolve2, sep as sep2 } from "node:path";
+import { access, mkdir as mkdir3, realpath as realpath2, readFile as readFile8, writeFile as writeFile4 } from "node:fs/promises";
+import { dirname as dirname5, isAbsolute as isAbsolute2, resolve as resolve2, sep as sep3 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // ../qscan/dist/index.js
 import { readFile as readFile7, stat as stat4 } from "node:fs/promises";
 init_dist();
 import process4 from "node:process";
+
+// ../qscan/dist/local-json.js
+import { constants } from "node:fs";
+import { open, lstat as lstat2 } from "node:fs/promises";
+async function readBoundedFile(path10, maxBytes = 1048576) {
+  const handle = await open(path10, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat6 = await handle.stat();
+    if (!stat6.isFile() || stat6.size > maxBytes)
+      throw new Error(`expected a regular file of at most ${maxBytes} bytes`);
+    const bytes = Buffer.alloc(stat6.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset);
+      if (!bytesRead)
+        break;
+      offset += bytesRead;
+    }
+    if (offset !== stat6.size)
+      throw new Error("file size changed while reading JSON");
+    return bytes.subarray(0, offset);
+  } finally {
+    await handle.close();
+  }
+}
 
 // ../qscan/dist/sign.js
 import { spawnSync } from "node:child_process";
@@ -13521,7 +14620,7 @@ function renderHuman(result, opts = {}) {
   const topN = opts.topN ?? 5;
   const { findings, inventory, filesScanned } = result;
   const analyzedFiles = result.analyzedFiles;
-  const noAnalyzable = analyzedFiles === 0;
+  const noAnalyzable = analyzedFiles === 0 && result.coverage?.sourceEnabled !== false;
   const lowCoverage = analyzedFiles !== void 0 && analyzedFiles > 0 && filesScanned > 0 && analyzedFiles / filesScanned < 0.25;
   const coverageCaveat = lowCoverage ? `${c.dim}Note: the score covers only ${analyzedFiles} analyzable of ${filesScanned} scanned files (${ANALYZABLE_LANGUAGES_LABEL}); crypto in unsupported languages is not reflected.${c.reset}` : "";
   const lines = [];
@@ -13529,7 +14628,13 @@ function renderHuman(result, opts = {}) {
   const coverage = analyzedFiles === void 0 ? "" : `  \u2022  analyzed: ${analyzedFiles} (${ANALYZABLE_LANGUAGES_LABEL})`;
   lines.push(`${c.dim}root: ${result.root}  \u2022  files scanned: ${filesScanned}${coverage}  \u2022  qscan v${result.toolVersion}${c.reset}`);
   const diag = result.diagnostics;
-  if (diag && (diag.unreadable > 0 || diag.skippedMinified > 0)) {
+  if (result.coverage) {
+    lines.push(describeCoverage(result.coverage));
+    if (result.coverage.status === "empty" && findings.length === 0) {
+      lines.push("No files were scanned. Readiness could not be assessed.");
+      return lines.join("\n");
+    }
+  } else if (diag && (diag.unreadable > 0 || diag.skippedMinified > 0)) {
     const parts = [];
     if (diag.unreadable > 0)
       parts.push(`${diag.unreadable} unreadable`);
@@ -13545,6 +14650,10 @@ function renderHuman(result, opts = {}) {
       lines.push(`${c.bold}Readiness score: ${readiness(inventory.readinessScore, c)}/100 (no analyzable source)${c.reset}`);
       lines.push("");
       lines.push(`${c.dim}Next step:${c.reset} multi-language support is expanding; track coverage before relying on the score.`);
+      return lines.join("\n");
+    }
+    if (result.coverage?.status === "partial") {
+      lines.push("No findings in the scanned files. Review the coverage gaps before relying on this result.");
       return lines.join("\n");
     }
     lines.push(`${c.green}No quantum-vulnerable cryptography detected.${c.reset}`);
@@ -13664,6 +14773,11 @@ init_dist();
 import { execFile as execFile4 } from "node:child_process";
 import { promisify as promisify4 } from "node:util";
 init_dist();
+
+// ../qscan/dist/remediate-plan.js
+init_dist();
+
+// ../qscan/dist/remediate-cli.js
 var exec2 = promisify4(execFile4);
 var DEFAULT_MAX_LLM = 25;
 var REMEDIATE_HELP = `qremediate \u2014 apply verified codemod fixes (and, with --llm, crypto-verified LLM proposals) for insecure crypto findings
@@ -13671,12 +14785,20 @@ var REMEDIATE_HELP = `qremediate \u2014 apply verified codemod fixes (and, with 
 USAGE
   qremediate [path] [--mode diff|apply|pr] [--llm] [--apply-llm] [--max-llm N]
              [--llm-provider <p>] [--llm-model <m>]
+  qremediate [path] --save-plan <file> [--llm]
+  qremediate [path] --review-plan <file>
+  qremediate [path] --apply-plan <file> --approve-plan <sha256> [--apply-llm]
 
 OPTIONS
   --mode diff    Print a unified diff of every candidate fix (default; writes nothing)
   --mode apply   Write deterministic codemod fixes into the working tree
                  (LLM fixes are held back as diffs unless --apply-llm is given)
   --mode pr      Commit fixes to a new branch and open a DRAFT PR (never merges)
+  --save-plan    Save verified proposals to a new private file in diff mode
+                 (includes complete replacement files, which may contain secrets)
+  --review-plan  Verify saved proposals offline and print the diff and digest
+  --apply-plan   Apply that plan offline only after every target passes again
+  --approve-plan SHA-256 from review, required for --apply-plan
   --llm          Also let a BYOK LLM propose fixes codemods can't (needs an API key)
   --apply-llm    In apply mode, also write LLM fixes (only after you've read them)
   --max-llm N    Cap paid LLM proposals per run (default ${DEFAULT_MAX_LLM}; spend guard)
@@ -13696,6 +14818,18 @@ LLM diffs before applying. Never merges.
 // ../qscan/dist/config.js
 init_dist();
 
+// ../qscan/dist/diff.js
+init_dist();
+async function readScanSnapshot(file) {
+  const limit = 64 * 1024 * 1024;
+  const data = await readBoundedFile(file, limit);
+  try {
+    return parseBoundedJson(data, limit, 32);
+  } catch {
+    throw new TypeError(`Invalid JSON in ${file}`);
+  }
+}
+
 // ../qscan/dist/index.js
 var EXIT = {
   /** No findings at/above threshold, or a baseline was written. */
@@ -13705,7 +14839,7 @@ var EXIT = {
   /** Usage error or I/O failure. */
   ERROR: 2
 };
-function toScanOptions(options) {
+async function toScanOptions(options) {
   const scanOptions = {
     root: options.path,
     source: options.source,
@@ -13714,6 +14848,15 @@ function toScanOptions(options) {
     noDefaultIgnores: options.noDefaultIgnores,
     scanMinified: options.scanMinified
   };
+  if (options.detectorPackFiles?.length) {
+    if (options.detectorPackFiles.length > 16)
+      throw new Error("At most 16 detector packs may be loaded");
+    scanOptions.detectorPacks = [];
+    for (const file of options.detectorPackFiles) {
+      const raw = await readBoundedFile(file, 256 * 1024);
+      scanOptions.detectorPacks.push(parseDetectorPack(parseBoundedJson(raw)));
+    }
+  }
   if (options.ignore.length > 0)
     scanOptions.exclude = options.ignore;
   if (options.include.length > 0)
@@ -13733,7 +14876,7 @@ async function runQscan(opts, hooks = {}) {
   const options = { ...defaultOptions(), ...opts };
   const scanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
   const resolveChanged = hooks.changedFilesFn ?? changedFiles;
-  const scanOptions = toScanOptions(options);
+  const scanOptions = await toScanOptions(options);
   if (options.changed) {
     scanOptions.files = await resolveChanged(options.path, options.since);
   }
@@ -13751,6 +14894,27 @@ async function runQscan(opts, hooks = {}) {
       result.inventory = buildInventory(result.findings, independent);
     }
     auditDiagnostics = [...advisories.diagnostics, ...provenance.diagnostics];
+    if (result.coverage) {
+      const coverage = result.coverage;
+      result.coverage = {
+        ...coverage,
+        auditDiagnostics: auditDiagnostics.length,
+        byConfidence: findingConfidenceCounts(result.findings),
+        status: auditDiagnostics.length && coverage.status === "complete" ? "partial" : coverage.status
+      };
+    }
+  }
+  const incomplete = options.requireCoverage && result.coverage?.status !== "complete";
+  if (incomplete && options.writeBaseline) {
+    throw new Error("Refusing to write a baseline without complete scan coverage.");
+  }
+  if (result.scope) {
+    result.scope = {
+      ...result.scope,
+      baseline: !!options.baseline,
+      audit: !!options.audit,
+      auditIncomplete: !!auditDiagnostics?.length
+    };
   }
   if (options.writeBaseline) {
     const baseline = await saveBaseline(options.writeBaseline, result.findings);
@@ -13773,7 +14937,7 @@ async function runQscan(opts, hooks = {}) {
   if (options.policy) {
     policy = parseCryptoPolicy(JSON.parse(await readFile7(options.policy, "utf8")));
   }
-  let exitCode = result.findings.some((f) => meetsThreshold(f.severity, options.severityThreshold)) ? EXIT.FINDINGS : EXIT.OK;
+  let exitCode = incomplete || result.findings.some((f) => meetsThreshold(f.severity, options.severityThreshold)) ? EXIT.FINDINGS : EXIT.OK;
   let mandateEval;
   if (options.mandates.length > 0) {
     assertKnownMandates(options.mandates);
@@ -13826,15 +14990,15 @@ async function runQscan(opts, hooks = {}) {
   if (options.format === "cbom" && options.mergeCboms && options.mergeCboms.length > 0) {
     mergeCbomsData = [];
     for (const path10 of options.mergeCboms) {
-      let text;
+      let text3;
       try {
-        text = await readFile7(path10, "utf8");
+        text3 = await readFile7(path10, "utf8");
       } catch {
         throw new Error(`--merge: cannot read CBOM file "${path10}"`);
       }
       let parsed;
       try {
-        parsed = JSON.parse(text);
+        parsed = JSON.parse(text3);
       } catch {
         throw new Error(`--merge: "${path10}" is not valid JSON`);
       }
@@ -13924,6 +15088,39 @@ function renderReport(result, format, opts = {}) {
     default:
       return renderHuman(result, { color, topN, tier, profile, ...hndl ? { hndl } : {} });
   }
+}
+
+// src/history.ts
+import { realpath, stat as stat5 } from "node:fs/promises";
+import { sep as sep2 } from "node:path";
+init_dist();
+async function historySummary(workspace, previous, output, current) {
+  const root = await realpath(workspace);
+  const input = await realpath(previous);
+  if (!input.startsWith(root + sep2)) throw new Error("compare-with escapes the workspace");
+  const from = await stat5(input);
+  const to = await stat5(output).catch((error2) => {
+    if (error2.code !== "ENOENT") throw error2;
+    return void 0;
+  });
+  if (!from.isFile() || to && to.dev === from.dev && to.ino === from.ino)
+    throw new Error("compare-with must be a file separate from output");
+  let before;
+  try {
+    before = await readScanSnapshot(input);
+  } catch {
+    throw new Error("Invalid JSON in compare-with (expected a readable report up to 64 MiB)");
+  }
+  const diff = compareScans(before, current);
+  const lines = ["", "### Historical comparison", ""];
+  if (!diff.comparable) lines.push("Observations only. " + diff.warnings.join(". ") + ".", "");
+  lines.push(
+    diff.comparable ? `${diff.introduced.length} introduced, ${diff.resolved.length} resolved.` : `${diff.onlyBefore.length} seen only before, ${diff.onlyAfter.length} seen only after.`,
+    `${diff.persisting.length} persisting, including ${diff.severityChanges.length} severity changes.`,
+    "",
+    `Readiness ${diff.score.before} \u2192 ${diff.score.after} \xB7 HNDL ${diff.hndl.before} \u2192 ${diff.hndl.after} \xB7 ${diff.assets.length} inventory changes.`
+  );
+  return lines.join("\n");
 }
 
 // src/checks.ts
@@ -14514,21 +15711,21 @@ function probeSmtpStartTls(host, port, opts = {}) {
       buf = Buffer.concat([buf, chunk]);
       if (buf.length > 128 * 1024)
         return finish({ error: "SMTP response too large" });
-      const text = buf.toString("ascii");
-      if (!smtpReplyComplete(text))
+      const text3 = buf.toString("ascii");
+      if (!smtpReplyComplete(text3))
         return;
       if (stage === "banner") {
         buf = Buffer.alloc(0);
         stage = "ehlo";
         socket.write("EHLO qprobe.local\r\n");
       } else if (stage === "ehlo") {
-        if (!smtpAdvertisesStartTls(text))
+        if (!smtpAdvertisesStartTls(text3))
           return finish({ error: "STARTTLS not advertised" });
         buf = Buffer.alloc(0);
         stage = "starttls";
         socket.write("STARTTLS\r\n");
       } else {
-        if (!/^220 /m.test(text))
+        if (!/^220 /m.test(text3))
           return finish({ error: "STARTTLS refused" });
         socket.removeAllListeners();
         const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":");
@@ -14593,8 +15790,8 @@ function probeLineStartTls(host, port, dialog, opts = {}) {
       buf = Buffer.concat([buf, chunk]);
       if (buf.length > 64 * 1024)
         return finish({ error: "response too large" });
-      const text = buf.toString("ascii");
-      if (!/\n/.test(text))
+      const text3 = buf.toString("ascii");
+      if (!/\n/.test(text3))
         return;
       if (stage === "greeting") {
         buf = Buffer.alloc(0);
@@ -14602,7 +15799,7 @@ function probeLineStartTls(host, port, dialog, opts = {}) {
         socket.write(dialog.command);
         return;
       }
-      if (!dialog.success.test(text))
+      if (!dialog.success.test(text3))
         return finish({ error: "STARTTLS not offered" });
       socket.removeAllListeners();
       const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":");
@@ -14971,8 +16168,8 @@ function decodeResponse(line) {
   if (!isObject2(parsed)) {
     throw new ProtocolError("response is not a JSON object", line);
   }
-  const id = parsed["id"];
-  if (typeof id !== "number" || !Number.isInteger(id)) {
+  const id2 = parsed["id"];
+  if (typeof id2 !== "number" || !Number.isInteger(id2)) {
     throw new ProtocolError("missing/invalid integer 'id'", line);
   }
   const ok = parsed["ok"];
@@ -14985,22 +16182,22 @@ function decodeResponse(line) {
     if (!isStr(code) || !isStr(message)) {
       throw new ProtocolError("error response must have string 'code' and 'message'", line);
     }
-    return { id, ok: false, code, message };
+    return { id: id2, ok: false, code, message };
   }
   if (isStr(parsed["pk"]) && isStr(parsed["sk"])) {
-    return { id, ok: true, pk: parsed["pk"], sk: parsed["sk"] };
+    return { id: id2, ok: true, pk: parsed["pk"], sk: parsed["sk"] };
   }
   if (isStr(parsed["ct"]) && isStr(parsed["ss"])) {
-    return { id, ok: true, ct: parsed["ct"], ss: parsed["ss"] };
+    return { id: id2, ok: true, ct: parsed["ct"], ss: parsed["ss"] };
   }
   if (isStr(parsed["ss"])) {
-    return { id, ok: true, ss: parsed["ss"] };
+    return { id: id2, ok: true, ss: parsed["ss"] };
   }
   if (isStr(parsed["sig"])) {
-    return { id, ok: true, sig: parsed["sig"] };
+    return { id: id2, ok: true, sig: parsed["sig"] };
   }
   if (typeof parsed["valid"] === "boolean") {
-    return { id, ok: true, valid: parsed["valid"] };
+    return { id: id2, ok: true, valid: parsed["valid"] };
   }
   throw new ProtocolError("ok response has no recognizable payload (expected pk+sk, ct+ss, ss, sig, or valid)", line);
 }
@@ -15235,20 +16432,20 @@ var Runner = class {
     if (this.fatal !== void 0) {
       return Promise.reject(this.fatal);
     }
-    const id = this.nextId++;
-    const full = { ...req, id };
+    const id2 = this.nextId++;
+    const full = { ...req, id: id2 };
     return new Promise((resolve3, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
+        this.pending.delete(id2);
         reject(new TimeoutError(full, this.timeoutMs));
       }, this.timeoutMs);
       if (typeof timer.unref === "function")
         timer.unref();
-      this.pending.set(id, { resolve: resolve3, reject, timer });
+      this.pending.set(id2, { resolve: resolve3, reject, timer });
       this.child.stdin.write(encodeRequest(full), (err) => {
         if (err) {
           clearTimeout(timer);
-          this.pending.delete(id);
+          this.pending.delete(id2);
           reject(new SutCrashError(`write to SUT failed: ${err.message}`, this.stderrBuf));
         }
       });
@@ -15434,8 +16631,8 @@ function requireKem(s) {
   }
   return s;
 }
-async function mapBounded(count, limit, task) {
-  const n = Math.max(0, count);
+async function mapBounded(count2, limit, task) {
+  const n = Math.max(0, count2);
   const cap = Math.max(1, Math.floor(limit));
   const out = new Array(n);
   let next = 0;
@@ -15951,10 +17148,10 @@ var PARAM_SETS = Object.keys(TABLE);
 function isParamSet(s) {
   return Object.prototype.hasOwnProperty.call(TABLE, s);
 }
-function sizesFor(id) {
-  const entry = TABLE[id];
+function sizesFor(id2) {
+  const entry = TABLE[id2];
   if (entry === void 0) {
-    throw new RangeError(`unknown parameter set: ${id}`);
+    throw new RangeError(`unknown parameter set: ${id2}`);
   }
   return entry;
 }
@@ -16147,8 +17344,8 @@ async function expectVerifyReject(checks, name, op) {
 }
 function makeMessages(n) {
   const out = [];
-  const count = Math.max(1, Math.min(n, 16));
-  for (let i = 0; i < count; i++) {
+  const count2 = Math.max(1, Math.min(n, 16));
+  for (let i = 0; i < count2; i++) {
     const len = i * 7 % 33;
     const bytes = new Uint8Array(len);
     for (let j = 0; j < len; j++)
@@ -16165,7 +17362,7 @@ var dsa = makeSignatureCategory("dsa", "ml-dsa");
 var slhDsa = makeSignatureCategory("slh-dsa", "slh-dsa");
 
 // ../sieve/dist/vectors.js
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join as join5 } from "node:path";
 function hexToBytes(hex) {
@@ -16312,7 +17509,7 @@ function loadVectors(dir) {
   for (const name of entries) {
     const path10 = join5(dir, name);
     const raw = readFileSync(path10);
-    const sha256 = createHash8("sha256").update(raw).digest("hex");
+    const sha256 = createHash7("sha256").update(raw).digest("hex");
     let doc;
     try {
       doc = JSON.parse(raw.toString("utf8"));
@@ -16799,6 +17996,7 @@ var MAX_ASSETS = 100;
 function toPayloadAsset(a) {
   return {
     algorithm: a.algorithm,
+    ...a.parameterSet ? { parameterSet: a.parameterSet } : {},
     kind: a.kind,
     posture: a.posture,
     count: a.count,
@@ -17032,7 +18230,7 @@ function readInputs(env = process.env) {
   if (mode !== "scan" && mode !== "comment-plan") {
     throw new TypeError(`Invalid mode "${mode}"; expected "scan" or "comment-plan"`);
   }
-  const mandates = getInput("mandate", env).split(/[\s,]+/).filter((id) => id.length > 0);
+  const mandates = getInput("mandate", env).split(/[\s,]+/).filter((id2) => id2.length > 0);
   const leadMonthsRaw = getInput("lead-months", env);
   let leadMonths;
   if (leadMonthsRaw !== "") {
@@ -17061,10 +18259,13 @@ function readInputs(env = process.env) {
     ignore: splitPatterns(getInput("ignore", env)),
     include: splitPatterns(getInput("include", env)),
     severityThreshold,
+    detectorPack: getInput("detector-pack", env),
+    requireCoverage: getBooleanInput("require-coverage", false, env),
     failOnFindings: getBooleanInput("fail-on-findings", true, env),
     format,
     output: getInput("output", env) || DEFAULT_OUTPUT,
     baseline: baseline || void 0,
+    compareWith: getInput("compare-with", env) || void 0,
     commentPr: getBooleanInput("comment-pr", false, env),
     githubToken: githubToken || void 0,
     redactSnippets: getBooleanInput("redact-snippets", false, env),
@@ -17105,13 +18306,18 @@ function buildSummary(result, newFindings, threshold, mandateEval) {
   const lines = [];
   lines.push("## quantakrypto \u2014 Quantum Readiness Scan");
   lines.push("");
-  lines.push(`**Readiness score:** ${score}/100`);
+  lines.push(
+    result.coverage?.status === "empty" ? "**Readiness score:** unavailable (empty scan)" : `**Readiness score:** ${score}/100`
+  );
+  if (result.coverage) lines.push(describeCoverage(result.coverage));
   lines.push(
     `**New findings:** ${newFindings.length} (${blocking.length} at or above \`${threshold}\`)`
   );
   lines.push("");
   if (blocking.length === 0) {
-    lines.push("No new quantum-vulnerable cryptography at or above the threshold. \u2705");
+    lines.push(
+      result.coverage && result.coverage.status !== "complete" ? "Coverage is incomplete. Review the skipped inputs before accepting this result." : "No new quantum-vulnerable cryptography at or above the threshold. \u2705"
+    );
     if (mandateEval) {
       lines.push("");
       lines.push(buildMandateSection(mandateEval));
@@ -17210,12 +18416,15 @@ function describeMandateFailure(ev, opts = {}) {
 function buildPlanComment(result) {
   const findings = result.findings;
   const lines = ["## quantakrypto \u2014 PQC Migration Plan", ""];
+  if (result.coverage) lines.push(describeCoverage(result.coverage), "");
   lines.push(
-    `**Readiness score:** ${result.inventory.readinessScore}/100 \xB7 **HNDL-exposed findings:** ${result.inventory.hndlCount}`
+    result.coverage?.status === "empty" ? "**Readiness score:** unavailable (empty scan)" : `**Readiness score:** ${result.inventory.readinessScore}/100 \xB7 **HNDL-exposed findings:** ${result.inventory.hndlCount}`
   );
   lines.push("");
   if (findings.length === 0) {
-    lines.push("No quantum-vulnerable cryptography detected. Nothing to migrate. \u2705");
+    lines.push(
+      result.coverage && result.coverage.status !== "complete" ? "Coverage is incomplete. Review skipped inputs before planning migration." : "No quantum-vulnerable cryptography detected. Nothing to migrate. \u2705"
+    );
     lines.push("");
     lines.push(
       "<sub>Deterministic, model-free plan from [quantakrypto](https://quantakrypto.com/tools).</sub>"
@@ -17225,8 +18434,8 @@ function buildPlanComment(result) {
   const byAlgo = /* @__PURE__ */ new Map();
   for (const f of findings) {
     const a = f.algorithm ?? "unknown";
-    const list = byAlgo.get(a);
-    if (list) list.push(f);
+    const list2 = byAlgo.get(a);
+    if (list2) list2.push(f);
     else byAlgo.set(a, [f]);
   }
   const PRIORITY = [
@@ -17323,8 +18532,8 @@ ${body}`;
 }
 function resolveInWorkspace(p, env) {
   const workspace = resolve2(env["GITHUB_WORKSPACE"] || process.cwd());
-  const resolved = isAbsolute(p) ? resolve2(p) : resolve2(workspace, p);
-  if (resolved !== workspace && !resolved.startsWith(workspace + sep2)) {
+  const resolved = isAbsolute2(p) ? resolve2(p) : resolve2(workspace, p);
+  if (resolved !== workspace && !resolved.startsWith(workspace + sep3)) {
     throw new Error(`path "${p}" escapes the workspace (${workspace})`);
   }
   return resolved;
@@ -17360,8 +18569,8 @@ function dispatchAskedFor(eventType, check) {
 }
 function checkForDispatchEvent(eventType) {
   if (!eventType) return null;
-  for (const id of Object.keys(DISPATCH_EVENT)) {
-    if (DISPATCH_EVENT[id] === eventType) return id;
+  for (const id2 of Object.keys(DISPATCH_EVENT)) {
+    if (DISPATCH_EVENT[id2] === eventType) return id2;
   }
   return null;
 }
@@ -17405,10 +18614,21 @@ ${result2.summary}
   }
   if (!inputs.checks.includes("scan")) return;
   const scanRoot = resolveInWorkspace(inputs.path, env);
+  const detectorPackFiles = [];
+  if (inputs.detectorPack) {
+    const workspace = await realpath2(resolveInWorkspace(".", env));
+    const pack = await realpath2(resolveInWorkspace(inputs.detectorPack, env));
+    detectorPackFiles.push(resolveInWorkspace(pack, { GITHUB_WORKSPACE: workspace }));
+  }
   info(`quantakrypto: scanning ${scanRoot} (threshold: ${inputs.severityThreshold})`);
   if (inputs.mode === "comment-plan") {
-    const { result: planResult } = await runQscan({ path: scanRoot });
-    setOutput("readiness-score", String(planResult.inventory.readinessScore), env);
+    const { result: planResult } = await runQscan({ path: scanRoot, detectorPackFiles });
+    setOutput("coverage-status", planResult.coverage?.status ?? "unknown", env);
+    setOutput(
+      "readiness-score",
+      planResult.coverage?.status === "empty" ? "" : String(planResult.inventory.readinessScore),
+      env
+    );
     appendStepSummary(buildPlanComment(planResult), env);
     if (inputs.githubToken) {
       const ctx = await readPullRequestContext(env);
@@ -17427,6 +18647,7 @@ ${result2.summary}
   }
   const { result } = await runQscan({
     path: scanRoot,
+    detectorPackFiles,
     format: inputs.format,
     severityThreshold: inputs.severityThreshold,
     ...inputs.ignore.length > 0 ? { ignore: inputs.ignore } : {},
@@ -17447,6 +18668,12 @@ ${result2.summary}
     info("quantakrypto: 'policy' input is set but 'mandate' is not; the policy has no effect.");
   }
   const outputPath = resolveInWorkspace(inputs.output, env);
+  const history = inputs.compareWith ? await historySummary(
+    resolveInWorkspace(".", env),
+    resolveInWorkspace(inputs.compareWith, env),
+    outputPath,
+    result
+  ) : void 0;
   await mkdir3(dirname5(outputPath), { recursive: true });
   await writeFile4(
     outputPath,
@@ -17460,9 +18687,15 @@ ${result2.summary}
   annotateFindings(newFindings, inputs.severityThreshold);
   const blocking = newFindings.filter((f) => meetsThreshold(f.severity, inputs.severityThreshold));
   setOutput("findings-count", String(blocking.length), env);
-  setOutput("readiness-score", String(result.inventory.readinessScore), env);
+  setOutput("coverage-status", result.coverage?.status ?? "unknown", env);
+  setOutput(
+    "readiness-score",
+    result.coverage?.status === "empty" ? "" : String(result.inventory.readinessScore),
+    env
+  );
   setOutput("sarif-file", inputs.output, env);
   appendStepSummary(buildSummary(result, newFindings, inputs.severityThreshold, mandateEval), env);
+  if (history) appendStepSummary(history, env);
   if (inputs.commentPr && inputs.githubToken) {
     const ctx = await readPullRequestContext(env);
     if (ctx) {
@@ -17473,7 +18706,7 @@ ${result2.summary}
     }
   }
   info(
-    `quantakrypto: ${newFindings.length} new finding(s), ${blocking.length} at/above "${inputs.severityThreshold}"; readiness ${result.inventory.readinessScore}/100.`
+    `quantakrypto: ${newFindings.length} new finding(s), ${blocking.length} at/above "${inputs.severityThreshold}"; readiness ${result.coverage?.status === "empty" ? "unavailable" : result.inventory.readinessScore + "/100"}.`
   );
   if (mandateEval) {
     info(
@@ -17489,7 +18722,7 @@ ${result2.summary}
       // only what is wrong with it.
       scoredResult(
         "qScan",
-        result.inventory.readinessScore,
+        result.coverage?.status === "empty" ? null : result.inventory.readinessScore,
         result.findings,
         result.inventory.assets
       )
@@ -17498,8 +18731,11 @@ ${result2.summary}
   const gateOpts = { leadMonths: inputs.leadMonths, failNow: inputs.failNow };
   const mandateFailed = mandateEval !== void 0 && mandateGateFails(mandateEval, gateOpts);
   const severityFailed = shouldFail(blocking.length, inputs.failOnFindings);
-  if (severityFailed || mandateFailed) {
+  const coverageFailed = inputs.requireCoverage && result.coverage?.status !== "complete";
+  if (severityFailed || mandateFailed || coverageFailed) {
     const reasons = [];
+    if (coverageFailed)
+      reasons.push(`required scan coverage is ${result.coverage?.status ?? "unknown"}`);
     if (severityFailed) {
       reasons.push(
         `${blocking.length} quantum-vulnerable finding(s) at or above "${inputs.severityThreshold}"`

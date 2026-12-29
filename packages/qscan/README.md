@@ -2,6 +2,8 @@
 
 **Find quantum-vulnerable cryptography in any codebase.**
 
+See the [feature guides](../../docs/roadmap-features/README.md) for native v2 manifests, historical comparisons, exact package inventories, coverage gates, detector packs and offline remediation plans.
+
 `qscan` walks a project and reports where it relies on classical asymmetric
 cryptography (RSA, (EC)DH, ECDSA, EdDSA, DSA, …) — the algorithms broken by a
 sufficiently large quantum computer, and the ones exposed to *harvest-now,
@@ -62,6 +64,8 @@ qscan [path] [options]
 | Flag | Description | Default |
 | --- | --- | --- |
 | `--format <human\|json\|sarif\|cbom\|evidence\|vex>` | Output format. | `human` |
+| `--detector-pack <file>` | Add a local [JSON detector pack](../../docs/roadmap-features/08-detectors.md). Repeatable. | — |
+| `--require-coverage` | Fail on empty or incomplete [scan coverage](../../docs/roadmap-features/07-coverage.md). | `false` |
 | `--cbom` | Alias for `--format cbom` (CycloneDX 1.6 CBOM). | — |
 | `-o, --output <file>` | Write the report to a file instead of stdout. | stdout |
 | `--severity-threshold <level>` | Exit 1 if any finding is at/above this level. One of `critical`, `high`, `medium`, `low`, `info`. | `high` |

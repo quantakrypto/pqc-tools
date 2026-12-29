@@ -6,6 +6,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- CycloneDX inventory includes independent assets and keeps exact algorithm parameter sets through the scanner, evidence reports, merges and Action projection.
+- Native crypto-agility v2 emission, validation and offline source verification. Existing v1 output remains the default.
+- Compare saved qScan JSON through the library, CLI, MCP and GitHub Action. Incomplete or dissimilar scans report uncertain changes separately.
+- Inventory dependency cryptography from npm locks, CycloneDX or explicit release identifiers. Public lookups require explicit per-release approval.
+- Scan coverage, finding confidence, optional CI enforcement and additive local detector packs.
+- Save, review and apply exact remediation plans offline with a reviewed digest and fresh checks.
+- A standalone VS Code extension with live local diagnostics, workspace scanning and inventory navigation.
+
+### Changed
+
+- Improved detection of aliases, literal construction and provider calls with additional negative fixtures. See the [feature guides](docs/roadmap-features/README.md) for audit details and limits.
+
 ## [0.13.0] - 2026-12-29
 
 ### Fixed

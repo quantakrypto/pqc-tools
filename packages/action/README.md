@@ -90,6 +90,8 @@ A ready-to-copy workflow lives at
 | `format` | `sarif` | Report format written to `output`: `sarif` or `json`. |
 | `output` | `quantakrypto.sarif.json` | Path of the report file to write (relative to the workspace). |
 | `baseline` | _(none)_ | File written by `qscan --write-baseline`. Each accepted occurrence suppresses one match for the severity check. |
+| `detector-pack` | _(none)_ | One local [detector pack](../../docs/roadmap-features/08-detectors.md) inside the workspace. |
+| `require-coverage` | `false` | Fail scan mode on incomplete or empty coverage, independently of severity and baseline suppression. Read `coverage-status` for the result. |
 | `compare-with` | _(none)_ | Workspace path to a previous qScan JSON report. Adds pre-baseline changes to the job summary in scan mode. |
 | `comment-pr` | `false` | When `true` (and a token + PR context exist), post a summary comment on the PR. Never fails the build. |
 | `github-token` | _(none)_ | Token used to comment on the PR. Usually `${{ github.token }}`. |
