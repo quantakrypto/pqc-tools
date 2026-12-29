@@ -7,7 +7,7 @@
  * pinned versions in a project's lockfiles, by shelling out to each ecosystem's
  * own audit tool:
  *   - Rust  (`Cargo.toml` / `Cargo.lock`)          → `cargo audit --json`
- *   - Python(`requirements*.txt` / `pyproject.toml`)→ `pip-audit --format json`
+ *   - Python (pinned requirements*.txt) → `pip-audit --disable-pip --no-deps -r FILE --format json`
  *   - npm   (`package-lock.json`)                   → `npm audit --json`
  *
  * DESIGN (mirrors `changed.ts` / `sign.ts`, the blessed shell-out pattern):
@@ -97,11 +97,8 @@ interface AuditTool {
   command: string;
   /** Arguments (must request JSON output). */
   args: string[];
-  /**
-   * Given the project's top-level entry names, return the manifest file the
-   * advisories should be located at, or null when this ecosystem is absent.
-   */
-  manifest: (entries: readonly string[]) => string | null;
+  /** The project input this invocation covers. */
+  manifest: string;
   /** Parse the tool's JSON stdout into normalized advisory records. */
   parse: (json: unknown) => AdvisoryRecord[];
 }
@@ -132,7 +129,9 @@ function toSeverity(raw: unknown): Severity {
 }
 
 function asRecord(v: unknown): Record<string, unknown> | null {
-  return v !== null && typeof v === "object" ? (v as Record<string, unknown>) : null;
+  return v !== null && typeof v === "object" && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
 }
 function str(v: unknown): string {
   return typeof v === "string" ? v : v === undefined || v === null ? "" : String(v);
@@ -150,17 +149,21 @@ function firstString(v: unknown): string | undefined {
 function parseCargoAudit(json: unknown): AdvisoryRecord[] {
   const root = asRecord(json);
   const vulns = asRecord(root?.vulnerabilities);
-  const list = Array.isArray(vulns?.list) ? vulns.list : [];
+  const list = vulns?.list;
+  if (!Array.isArray(list) || (vulns?.count !== undefined && vulns.count !== list.length)) {
+    throw new Error("invalid cargo audit vulnerabilities");
+  }
   const out: AdvisoryRecord[] = [];
   for (const item of list) {
     const rec = asRecord(item);
     const advisory = asRecord(rec?.advisory);
     const pkg = asRecord(rec?.package);
     const versions = asRecord(rec?.versions);
-    if (!advisory) continue;
+    const name = str(pkg?.name) || str(advisory?.package);
+    if (!advisory?.id || !name) throw new Error("missing cargo advisory identity");
     out.push({
-      id: str(advisory.id) || "RUSTSEC-UNKNOWN",
-      package: str(pkg?.name) || str(advisory.package),
+      id: str(advisory.id),
+      package: name,
       version: str(pkg?.version),
       summary: str(advisory.title) || "security advisory",
       severity: toSeverity(advisory.severity),
@@ -173,23 +176,22 @@ function parseCargoAudit(json: unknown): AdvisoryRecord[] {
 /** pip-audit --format json → advisories. Handles the object + legacy-array forms. */
 function parsePipAudit(json: unknown): AdvisoryRecord[] {
   const root = asRecord(json);
-  const deps = Array.isArray(json)
-    ? json
-    : Array.isArray(root?.dependencies)
-      ? root.dependencies
-      : [];
+  const deps = Array.isArray(json) ? json : root?.dependencies;
+  if (!Array.isArray(deps)) throw new Error("invalid pip-audit dependencies");
   const out: AdvisoryRecord[] = [];
   for (const item of deps) {
     const dep = asRecord(item);
-    if (!dep) continue;
+    if (!dep?.name || dep.skip_reason || !Array.isArray(dep.vulns)) {
+      throw new Error("incomplete pip-audit dependency");
+    }
     const name = str(dep.name);
     const version = str(dep.version);
-    const vulns = Array.isArray(dep.vulns) ? dep.vulns : [];
-    for (const v of vulns) {
+    for (const v of dep.vulns) {
       const vuln = asRecord(v);
-      if (!vuln) continue;
+      const id = str(vuln?.id) || firstString(vuln?.aliases);
+      if (!vuln || !id) throw new Error("missing pip-audit advisory identity");
       out.push({
-        id: str(vuln.id) || firstString(vuln.aliases) || "PYSEC-UNKNOWN",
+        id,
         package: name,
         version,
         summary: str(vuln.description) || "security advisory",
@@ -212,23 +214,24 @@ function ghsaFrom(url: string): string | undefined {
 function parseNpmAudit(json: unknown): AdvisoryRecord[] {
   const root = asRecord(json);
   const vulns = asRecord(root?.vulnerabilities);
-  if (!vulns) return [];
+  if (!vulns) throw new Error("invalid npm audit vulnerabilities");
   const out: AdvisoryRecord[] = [];
   for (const [name, entry] of Object.entries(vulns)) {
     const rec = asRecord(entry);
-    if (!rec) continue;
+    if (!rec || !Array.isArray(rec.via) || !rec.via.length) {
+      throw new Error("invalid npm audit advisory list");
+    }
     const range = str(rec.range);
     const fix = asRecord(rec.fixAvailable);
     const patched = fix ? str(fix.version) : undefined;
-    const via = Array.isArray(rec.via) ? rec.via : [];
-    for (const v of via) {
+    for (const v of rec.via) {
+      if (typeof v === "string" && Object.hasOwn(vulns, v)) continue; // transitive
       const adv = asRecord(v);
-      if (!adv) continue; // string `via` = transitive; the source entry carries the detail.
+      if (!adv) throw new Error("invalid npm audit source");
       const url = str(adv.url);
       const id =
-        ghsaFrom(url) ||
-        (adv.source !== undefined ? `npm-advisory-${str(adv.source)}` : url) ||
-        "npm-advisory";
+        ghsaFrom(url) || (adv.source !== undefined ? `npm-advisory-${str(adv.source)}` : url);
+      if (!id) throw new Error("missing npm advisory identity");
       out.push({
         id,
         package: str(adv.name) || name,
@@ -239,6 +242,7 @@ function parseNpmAudit(json: unknown): AdvisoryRecord[] {
       });
     }
   }
+  if (Object.keys(vulns).length && !out.length) throw new Error("missing npm audit sources");
   return out;
 }
 
@@ -247,41 +251,53 @@ function isRequirements(name: string): boolean {
   return /^requirements[\w.-]*\.txt$/i.test(name);
 }
 
-/** The audit tools, in a deterministic order. */
-const AUDIT_TOOLS: readonly AuditTool[] = [
-  {
-    label: "cargo audit",
-    command: "cargo",
-    args: ["audit", "--json"],
-    manifest: (e) =>
-      e.includes("Cargo.lock") ? "Cargo.lock" : e.includes("Cargo.toml") ? "Cargo.toml" : null,
-    parse: parseCargoAudit,
-  },
-  {
-    label: "pip-audit",
-    command: "pip-audit",
-    args: ["--format", "json"],
-    manifest: (e) => {
-      const req = e.find(isRequirements);
-      if (req) return req;
-      return e.includes("pyproject.toml") ? "pyproject.toml" : null;
-    },
-    parse: parsePipAudit,
-  },
-  {
-    label: "npm audit",
-    command: "npm",
-    args: ["audit", "--json"],
-    manifest: (e) => (e.includes("package-lock.json") ? "package-lock.json" : null),
-    parse: parseNpmAudit,
-  },
-];
+/** One invocation per project input, with deterministic order and attribution. */
+function auditTools(entries: string[], diagnostics: string[]): AuditTool[] {
+  const tools: AuditTool[] = [];
+  const cargo = entries.includes("Cargo.lock") ? "Cargo.lock" : "Cargo.toml";
+  if (entries.includes(cargo)) {
+    tools.push({
+      label: "cargo audit",
+      command: "cargo",
+      args: ["audit", "--json"],
+      manifest: cargo,
+      parse: parseCargoAudit,
+    });
+  }
+  // pip-audit without -r examines the host environment. Require pinned inputs
+  // and disable pip itself so scanning cannot install or build project code.
+  for (const manifest of entries.filter(isRequirements).sort()) {
+    tools.push({
+      label: `pip-audit (${manifest})`,
+      command: "pip-audit",
+      args: ["--format", "json", "--disable-pip", "--no-deps", "--strict", "-r", manifest],
+      manifest,
+      parse: parsePipAudit,
+    });
+  }
+  if (entries.includes("pyproject.toml")) {
+    diagnostics.push(
+      "pip-audit: pyproject.toml skipped because project resolution requires pip. Export pinned dependencies to requirements.txt for auditing without installs.",
+    );
+  }
+  if (entries.includes("package-lock.json")) {
+    tools.push({
+      label: "npm audit",
+      command: "npm",
+      args: ["audit", "--json"],
+      manifest: "package-lock.json",
+      parse: parseNpmAudit,
+    });
+  }
+  return tools;
+}
 
 /** Build a {@link Finding} from a normalized advisory record. */
 function advisoryFinding(rec: AdvisoryRecord, manifest: string): Finding {
   const pkgVer = rec.version ? `${rec.package}@${rec.version}` : rec.package;
   const finding: Finding = {
     ruleId: "dep-advisory",
+    advisory: { package: rec.package, id: rec.id },
     title: rec.id,
     category: "dependency",
     severity: rec.severity,
@@ -318,18 +334,19 @@ export async function scanAdvisories(
   try {
     entries = await list(root);
   } catch {
-    return { findings, diagnostics }; // unreadable root — nothing to audit.
+    diagnostics.push("could not list project manifests, dependency audit skipped");
+    return { findings, diagnostics };
   }
 
-  for (const tool of AUDIT_TOOLS) {
-    const manifest = tool.manifest(entries);
-    if (manifest === null) continue; // this ecosystem isn't present.
-
+  for (const tool of auditTools(entries, diagnostics)) {
+    const { manifest } = tool;
+    let failed = false;
     let stdout: string;
     try {
       const res = await exec(tool.command, tool.args, { cwd: root, timeout, maxBuffer });
       stdout = res.stdout;
     } catch (err) {
+      failed = true;
       const e = err as ExecError;
       if (e.code === "ENOENT") {
         diagnostics.push(`${tool.label} not available, skipped`);
@@ -339,9 +356,8 @@ export async function scanAdvisories(
         diagnostics.push(`${tool.label} timed out, skipped`);
         continue;
       }
-      // A non-zero exit is EXPECTED when advisories are found: the JSON is on
-      // the error's stdout. Only when there is no parseable stdout is it a real
-      // failure we skip over.
+      // A non-zero exit can mean either findings or an error document.
+      // Parse the tool's report and verify that it actually contains advisories.
       if (typeof e.stdout === "string" && e.stdout.trim()) {
         stdout = e.stdout;
       } else {
@@ -359,11 +375,23 @@ export async function scanAdvisories(
       continue;
     }
 
+    const error = asRecord(json)?.error;
+    if (error != null) {
+      const code = asRecord(error)?.code;
+      const detail =
+        typeof code === "string" && /^[A-Z0-9_-]{1,40}$/.test(code) ? ` (${code})` : "";
+      diagnostics.push(`${tool.label} reported an error${detail}, skipped`);
+      continue;
+    }
     let records: AdvisoryRecord[];
     try {
       records = tool.parse(json);
     } catch {
-      diagnostics.push(`${tool.label} output could not be interpreted, skipped`);
+      diagnostics.push(`${tool.label} returned an incomplete or unrecognized report, skipped`);
+      continue;
+    }
+    if (failed && records.length === 0) {
+      diagnostics.push(`${tool.label} exited unsuccessfully without an advisory report, skipped`);
       continue;
     }
 

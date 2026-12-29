@@ -80,6 +80,8 @@ export interface Finding {
    * snippet for such findings, regardless of any redaction flag.
    */
   sensitive?: boolean;
+  /** Advisory identity when a package audit supplied the finding. */
+  advisory?: { id: string; package: string };
   /** Optional LLM triage annotation (`qscan --triage`); never affects exit code. */
   triage?: TriageAnnotation;
   location: SourceLocation;
@@ -343,14 +345,14 @@ export interface InventoryAsset {
   locations: SourceLocation[];
 }
 
-export interface CryptoInventory {
+export interface CryptoInventory<Score extends number | null = number> {
   byAlgorithm: Partial<Record<AlgorithmFamily, number>>;
   byCategory: Partial<Record<FindingCategory, number>>;
   bySeverity: Record<Severity, number>;
   /** Number of findings exposed to harvest-now-decrypt-later. */
   hndlCount: number;
-  /** 0–100 readiness score (100 = no classical asymmetric crypto found). */
-  readinessScore: number;
+  /** 0–100 readiness score. Incomplete endpoint probes report null. */
+  readinessScore: Score;
   /**
    * Every algorithm found, safe and unsafe, grouped and posture-classified.
    *
@@ -378,7 +380,7 @@ export interface ScanDiagnostics {
 }
 
 /** The full result of a scan. */
-export interface ScanResult {
+export interface ScanResult<Score extends number | null = number> {
   /** The scan root (as provided). */
   root: string;
   findings: Finding[];
@@ -398,7 +400,7 @@ export interface ScanResult {
    * backward compatibility with hand-built results.
    */
   analyzedFiles?: number;
-  inventory: CryptoInventory;
+  inventory: CryptoInventory<Score>;
   /** ISO timestamps. */
   startedAt: string;
   finishedAt: string;

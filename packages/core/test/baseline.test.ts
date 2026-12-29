@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -102,4 +102,59 @@ test("saveBaseline / loadBaseline round-trip", async () => {
 test("loadBaseline tolerates a missing / malformed file", async () => {
   const empty = await loadBaseline(path.join(tmpdir(), "does-not-exist-quantakrypto.json"));
   assert.deepEqual(empty, { version: BASELINE_VERSION, fingerprints: [] });
+});
+
+test("v2 persists occurrence counts and only suppresses the accepted number after line shifts", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "quantakrypto-baseline-"));
+  try {
+    const file = path.join(dir, "baseline.json");
+    const moved = (line: number) => finding({ location: { ...finding().location, line } });
+    const saved = await saveBaseline(file, [moved(3), moved(6)]);
+    assert.equal(saved.version, 2);
+    assert.deepEqual(saved.counts, { [fingerprintFinding(finding())]: 2 });
+    const baseline = await loadBaseline(file);
+    const scan = [moved(8), moved(15), moved(18)];
+    const expected = { newFindings: [scan[2]], suppressed: scan.slice(0, 2) };
+    assert.deepEqual(applyBaseline(scan, baseline), expected);
+    assert.deepEqual(applyBaseline(scan, baseline), expected, "no mutation across runs");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy baselines accept one source occurrence and no manifest-wide advisory waivers", () => {
+  const source = finding();
+  const advisory = finding({
+    ruleId: "dep-advisory",
+    location: { file: "package-lock.json", line: 1 },
+    advisory: { package: "alpha", id: "npm-advisory-1" },
+  });
+  // V1 identity of dep-advisory on package-lock.json with no snippet.
+  const old = "584007072cbc1f819e84fa0a5278d7a71b2f93557c8c735f3aa13e060c4f545b";
+  const v1 = { version: 1, fingerprints: [old, fingerprintFinding(source)] };
+  assert.deepEqual(applyBaseline([source, source, advisory], v1), {
+    newFindings: [source, advisory],
+    suppressed: [source],
+  });
+});
+
+test("invalid counts or unknown versions never authorize suppression", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "quantakrypto-baseline-"));
+  try {
+    const file = path.join(dir, "baseline.json");
+    const fp = fingerprintFinding(finding());
+    for (const bad of [
+      { version: 3 },
+      { version: 1, counts: { [fp]: 9 } },
+      { version: 2, counts: { [fp]: 1.5 } },
+      { version: 2, counts: { other: 4 } },
+      { version: 2, counts: null },
+    ]) {
+      await writeFile(file, JSON.stringify({ fingerprints: [fp], ...bad }));
+      assert.deepEqual((await loadBaseline(file)).fingerprints, []);
+      await assert.rejects(() => loadBaseline(file, { strict: true }), /counts|version/);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
