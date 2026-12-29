@@ -22,6 +22,21 @@ static EVP_PKEY *provision(const int choice) {
 }
 `;
 
+test("OpenSSL contexts preserve explicit RSA and DH families while generic EC remains ambiguous", () => {
+  for (const [type, family] of [
+    ["RSA", "RSA"],
+    ["DH", "DH"],
+    ["EC", "unknown"],
+    ["RSA_PSS", "unknown"],
+  ]) {
+    assert.deepEqual(
+      curves(
+        `void f(void){ EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_${type}, NULL); EVP_PKEY_keygen(ctx, &k); }`,
+      ),
+      [family],
+    );
+  }
+});
 test("C resolves only options reaching the actual EVP context, including an indirect conditional", () => {
   const code = `
 #define ALTERNATE (EVP_PKEY_X448)

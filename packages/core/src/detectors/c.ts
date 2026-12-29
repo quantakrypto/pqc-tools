@@ -17,7 +17,7 @@
  * conservatively as key-exchange-capable (hndl:true).
  */
 import { codePosition } from "../comments.js";
-import { evpKeygenCurves } from "./c-evp.js";
+import { evpKeygenTypes } from "./c-evp.js";
 import type { Detector, Finding, RuleMeta } from "../types.js";
 import { C_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cwe.js";
@@ -515,16 +515,16 @@ export const cDetector: Detector = {
     add(RE_C_DSA, RULE_C_DSA);
     add(RE_C_DH, RULE_C_DH);
     const isCode = codePosition(file, content);
-    const choices = evpKeygenCurves(content, isCode);
+    const choices = evpKeygenTypes(content, isCode);
     eachMatch(RE_C_EVP_KEYGEN, content, (m) => {
       if (!isCode(m.index)) return;
       const at = { file, content, index: m.index, matchLength: m[0].length };
-      const curves = choices.get(m.index);
-      if (!curves) {
+      const keyTypes = choices.get(m.index);
+      if (!keyTypes) {
         findings.push(findingFromRule(RULE_C_EVP_KEYGEN, at));
         return;
       }
-      for (const algorithm of curves) {
+      for (const algorithm of keyTypes) {
         findings.push(
           findingFromRule(RULE_C_EVP_KEYGEN, at, {
             algorithm,
@@ -533,7 +533,7 @@ export const cDetector: Detector = {
             message:
               "This EVP key generation context can select " +
               algorithm +
-              ". Confirm which key agreement options are used at runtime.",
+              ". Verify the selected algorithm and key purpose at runtime.",
           }),
         );
       }

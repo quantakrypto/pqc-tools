@@ -1,15 +1,18 @@
 import { sourceBindings } from "./source-bindings.js";
 
-type Curve = "X25519" | "X448";
+type KeyType = "X25519" | "X448" | "RSA" | "DH";
 
 /**
  * Follow an EVP_PKEY_keygen context to the first argument of its constructor.
  * Resolve only simple aliases, conditional choices and one local int-parameter
  * wrapper. Unrelated constants and dynamic choices never type a generic call.
  */
-export function evpKeygenCurves(content: string, isCode: (offset: number) => boolean) {
-  const matches = new Map<number, Curve[]>();
-  if (!content.includes("EVP_PKEY_CTX_new_id") || !/\bEVP_PKEY_X(?:25519|448)\b/.test(content))
+export function evpKeygenTypes(content: string, isCode: (offset: number) => boolean) {
+  const matches = new Map<number, KeyType[]>();
+  if (
+    !content.includes("EVP_PKEY_CTX_new_id") ||
+    !/\bEVP_PKEY_(?:X25519|X448|RSA|DH)\b/.test(content)
+  )
     return matches;
   const source = sourceBindings(content, isCode);
   if (!source) return matches;
@@ -56,7 +59,7 @@ export function evpKeygenCurves(content: string, isCode: (offset: number) => boo
   // Every leaf must resolve. Cap work independently of the number of aliases,
   // call sites or conditional branches supplied by the source file.
   let budget = 0;
-  function resolve(start: number, end: number, followWrapper: boolean): Curve[] | undefined {
+  function resolve(start: number, end: number, followWrapper: boolean): KeyType[] | undefined {
     if (++budget > 64 || start < 0 || end <= start || end - start > 32) return;
     while (word(start) === "(" && tokens[start].pair === end - 1) {
       start++;
@@ -74,6 +77,8 @@ export function evpKeygenCurves(content: string, isCode: (offset: number) => boo
     }
     const id = word(start);
     if (id === "EVP_PKEY_X25519") return ["X25519"];
+    if (id === "EVP_PKEY_RSA") return ["RSA"];
+    if (id === "EVP_PKEY_DH") return ["DH"];
     if (id === "EVP_PKEY_X448") return ["X448"];
     const assigned = value(start);
     if (assigned === -1) return;
@@ -84,11 +89,11 @@ export function evpKeygenCurves(content: string, isCode: (offset: number) => boo
     if (!followWrapper) return;
     const wrapper = wrappers.get(tokens[start].scope);
     if (!wrapper || wrapper.param !== id) return;
-    const choices = new Set<Curve>();
+    const choices = new Set<KeyType>();
     for (const open of calls.get(wrapper.name) ?? []) {
       const found = resolve(open + 1, tokens[open].pair, false);
       if (!found) return;
-      for (const curve of found) choices.add(curve);
+      for (const keyType of found) choices.add(keyType);
     }
     return choices.size ? [...choices] : undefined;
   }
@@ -104,8 +109,8 @@ export function evpKeygenCurves(content: string, isCode: (offset: number) => boo
     )
       continue;
     budget = 0;
-    const curves = resolve(ctx + 2, until(ctx + 2, ","), true);
-    if (curves) matches.set(tokens[i].offset, curves);
+    const keyTypes = resolve(ctx + 2, until(ctx + 2, ","), true);
+    if (keyTypes) matches.set(tokens[i].offset, keyTypes);
   }
   return matches;
 }
