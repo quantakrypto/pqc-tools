@@ -114,3 +114,135 @@ export function evpKeygenTypes(content: string, isCode: (offset: number) => bool
   }
   return matches;
 }
+
+/** Infer EC signing use from a single local key or a private, single-use
+ * factory. This follows the key itself, never a nearby curve or digest name.
+ * Any other use (including passing it to another helper) could be agreement.
+ */
+export function evpEcSigning(content: string, isCode: (offset: number) => boolean) {
+  if (!content.includes("EVP_PKEY_EC") || !content.includes("EVP_DigestSignInit")) return;
+  const source = sourceBindings(content, isCode);
+  if (!source) return;
+  const { tokens, word, value } = source;
+  const at = (i: number, ...words: string[]) => words.every((w, n) => word(i + n) === w);
+  const body = (i: number) => {
+    let scope = tokens[i].scope;
+    while (scope >= 0 && tokens[scope].scope >= 0) scope = tokens[scope].scope;
+    return word(scope - 1) === ")" ? scope : -1;
+  };
+  let gen = -1,
+    init = -1;
+  for (let i = 0; i < tokens.length; i++) {
+    if (word(i) === "#" && /^(?:define|undef)$/.test(word(i + 1)) && word(i + 2).startsWith("EVP_"))
+      return;
+    if (word(i) === "EVP_PKEY_keygen") {
+      if (gen >= 0) return;
+      gen = i;
+    }
+    if (word(i) === "EVP_DigestSignInit") {
+      if (init >= 0) return;
+      init = i;
+    }
+    if (
+      /^(?:SM2|NID_sm2|EVP_PKEY_(?:SM2|derive|HMAC|CMAC|new_mac_key)|ECDH_compute_key)$/i.test(
+        word(i),
+      )
+    )
+      return;
+  }
+  if (
+    gen < 0 ||
+    init <= gen ||
+    !at(gen + 1, "(") ||
+    !at(gen + 3, ",", "&") ||
+    word(gen + 6) !== ")"
+  )
+    return;
+  const ctx = value(gen + 2);
+  if (
+    ctx === undefined ||
+    ctx < 0 ||
+    !at(ctx, "EVP_PKEY_CTX_new_id", "(", "EVP_PKEY_EC", ",", "NULL", ")", ";")
+  )
+    return;
+  if (!at(ctx - 4, "EVP_PKEY_CTX", "*", word(gen + 2), "=")) return;
+
+  // Require a plain fifth argument in DigestSignInit. Skip nested digest calls.
+  if (!at(init + 1, "(") || !at(init + 3, ",", "NULL", ",")) return;
+  const end = tokens[init + 1].pair;
+  let comma = init + 6;
+  while (comma < end && word(comma) !== ",") {
+    comma = word(comma) === "(" ? tokens[comma].pair + 1 : comma + 1;
+  }
+  if (comma + 4 !== end || !at(comma, ",", "NULL", ",")) return;
+  const output = gen + 5,
+    input = end - 1;
+  const producer = body(gen),
+    consumer = body(init);
+  if (producer < 0 || consumer < 0 || body(ctx) !== producer) return;
+  // The context itself must stay local, with only ordinary EC setup calls
+  // between construction and keygen. An indirect write could replace it.
+  for (let i = ctx + 1; i < gen; i++) {
+    if (word(i) !== word(gen + 2)) continue;
+    if (at(i + 1, "==", "NULL") || at(i - 1, "!", word(i), ")")) continue;
+    if (
+      word(i - 1) === "(" &&
+      /^EVP_PKEY_(?:keygen_init|paramgen_init|CTX_set_ec_paramgen_curve_nid|CTX_set_ec_param_enc)$/.test(
+        word(i - 2),
+      )
+    )
+      continue;
+    return;
+  }
+  const start = value(output),
+    load = value(input);
+  if (start === undefined || load === undefined || start < 0 || load < 0) return;
+  if (!at(start - 4, "EVP_PKEY", "*", word(output), "=", "NULL", ";") || body(start) !== producer)
+    return;
+  const allowed = new Set([start - 2, output, input]);
+  if (producer === consumer) {
+    if (start !== load || word(input) !== word(output)) return;
+  } else {
+    const name = tokens[producer - 1].pair - 1;
+    if (!at(name - 3, "static", "EVP_PKEY", "*") || word(name) !== word(load)) return;
+    if (
+      !at(load - 4, "EVP_PKEY", "*", word(input), "=", word(name), "(") ||
+      word(tokens[load + 1].pair + 1) !== ";" ||
+      body(load) !== consumer
+    )
+      return;
+    allowed.add(load - 2);
+    // A second caller or indirect reference makes the key's purpose ambiguous.
+    if (tokens.some((t, i) => t.text === word(name) && i !== name && i !== load)) return;
+    let returned = false;
+    for (let i = producer + 1; i < tokens[producer].pair; i++) {
+      if (word(i) !== "return" || at(i + 1, "NULL", ";")) continue;
+      if (returned || i < gen || !at(i + 1, word(output), ";") || value(i + 1) !== start) return;
+      allowed.add(i + 1);
+      returned = true;
+    }
+    if (!returned) return;
+  }
+
+  // Every reference must be accounted for. Reject aliases, reassignment,
+  // shadows, competing purposes and ambiguous conditional compilation.
+  for (const [scope, key] of [
+    [producer, word(output)],
+    [consumer, word(input)],
+  ] as const) {
+    for (let i = scope + 1; i < tokens[scope].pair; i++) {
+      if (word(i) === "#") return;
+      if (word(i) !== key || allowed.has(i)) continue;
+      if (at(i + 1, "==", "NULL") || at(i - 1, "!", key, ")")) continue;
+      if (scope === consumer && i > end && at(i - 2, "EVP_PKEY_free", "(", key, ")")) continue;
+      return;
+    }
+  }
+  const offsets = new Set([tokens[gen].offset, tokens[init].offset]);
+  // Only carry the inference into a directly chained one-shot call.
+  if (at(end + 1, "&", "&") || word(end + 1) === ";") {
+    const next = end + (word(end + 1) === ";" ? 2 : 3);
+    if (at(next, "EVP_DigestSign", "(", word(init + 2), ",")) offsets.add(tokens[next].offset);
+  }
+  return offsets;
+}

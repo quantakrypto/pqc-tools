@@ -17,7 +17,7 @@
  * conservatively as key-exchange-capable (hndl:true).
  */
 import { codePosition } from "../comments.js";
-import { evpKeygenTypes } from "./c-evp.js";
+import { evpEcSigning, evpKeygenTypes } from "./c-evp.js";
 import type { Detector, Finding, RuleMeta } from "../types.js";
 import { C_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cwe.js";
@@ -516,9 +516,28 @@ export const cDetector: Detector = {
     add(RE_C_DH, RULE_C_DH);
     const isCode = codePosition(file, content);
     const choices = evpKeygenTypes(content, isCode);
+    const signing = evpEcSigning(content, isCode);
+    const inferredSignature = {
+      algorithm: "ECDSA",
+      confidence: "medium",
+      category: "signature",
+      hndl: false,
+      message:
+        "ECDSA is inferred from an EC key passed to EVP signing. Confirm the provider and key purpose at runtime.",
+      remediation: RULE_C_EVP_SIGN.remediation,
+    } as const;
     eachMatch(RE_C_EVP_KEYGEN, content, (m) => {
       if (!isCode(m.index)) return;
       const at = { file, content, index: m.index, matchLength: m[0].length };
+      if (signing?.has(m.index)) {
+        findings.push(
+          findingFromRule(RULE_C_EVP_KEYGEN, at, {
+            ...inferredSignature,
+            title: "C/OpenSSL EVP EC key generation for signing",
+          }),
+        );
+        return;
+      }
       const keyTypes = choices.get(m.index);
       if (!keyTypes) {
         findings.push(findingFromRule(RULE_C_EVP_KEYGEN, at));
@@ -559,12 +578,11 @@ export const cDetector: Detector = {
         if (/EVP_PKEY_new_mac_key|EVP_PKEY_(?:HMAC|CMAC)\b/.test(back)) return;
       }
       findings.push(
-        findingFromRule(RULE_C_EVP_SIGN, {
-          file,
-          content,
-          index: m.index,
-          matchLength: m[0].length,
-        }),
+        findingFromRule(
+          RULE_C_EVP_SIGN,
+          { file, content, index: m.index, matchLength: m[0].length },
+          signing?.has(m.index) ? inferredSignature : undefined,
+        ),
       );
     });
     add(RE_C_SODIUM_BOX, RULE_C_SODIUM_BOX);
