@@ -23,6 +23,7 @@
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
 import { codePosition } from "../comments.js";
+import { sourceBindings } from "./source-bindings.js";
 import { GO_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cwe.js";
 
@@ -339,8 +340,11 @@ const GO_CALLS = new Map<string, Record<string, RuleMeta>>([
     { GeneratePrivateKey: RULE_GO_SECP, GeneratePrivateKeyFromRand: RULE_GO_SECP },
   ],
 ]);
+const GO_SSH = "golang.org/x/crypto/ssh";
 function goBindings(content: string, isCode: (index: number) => boolean) {
   const imports = new Map<string, string>();
+  let sshDot = false;
+  let dots = 0;
   const bare = new Map<string, RuleMeta | undefined>();
   for (const block of content.matchAll(/\bimport\b\s*(?:\(([^)]{0,16384})\)|([^\r\n]+))/g)) {
     if (!isCode(block.index)) continue;
@@ -362,6 +366,8 @@ function goBindings(content: string, isCode: (index: number) => boolean) {
       if (alias && path === "crypto/" + name && !imports.has(name)) imports.set(name, "");
       if (alias === "_") continue;
       if (alias === ".") {
+        dots++;
+        if (path === GO_SSH) sshDot = true;
         for (const [method, rule] of Object.entries(GO_CALLS.get(path) ?? {})) {
           bare.set(method, bare.has(method) ? undefined : rule);
         }
@@ -370,7 +376,7 @@ function goBindings(content: string, isCode: (index: number) => boolean) {
       }
     }
   }
-  return { imports, bare };
+  return { imports, bare, sshDot: sshDot && dots === 1 };
 }
 
 /** Detects classical asymmetric crypto in Go source (crypto/* standard library). */
@@ -453,3 +459,127 @@ export const goDetector: Detector = {
     return findings;
   },
 };
+
+const SSH_ALGORITHMS = new Map<string, NonNullable<Finding["algorithm"]>>([
+  ["KeyAlgoRSA", "RSA"],
+  ["KeyAlgoRSASHA256", "RSA"],
+  ["KeyAlgoRSASHA512", "RSA"],
+  ["KeyAlgoDSA", "DSA"],
+  ["KeyAlgoED25519", "EdDSA"],
+  ["KeyAlgoSKED25519", "EdDSA"],
+  ["KeyAlgoECDSA256", "ECDSA"],
+  ["KeyAlgoECDSA384", "ECDSA"],
+  ["KeyAlgoECDSA521", "ECDSA"],
+  ["KeyAlgoSKECDSA256", "ECDSA"],
+]);
+
+/** Resolve only SSH signer APIs and host-key preferences on the imported
+ * ClientConfig. Bare constants and arbitrary string lists are not evidence.
+ */
+export function goSshFindings(file: string, content: string, rule: RuleMeta): Finding[] {
+  const findings: Finding[] = [];
+  if (!content.includes(GO_SSH)) return findings;
+  const isCode = codePosition(file, content);
+  const { imports, sshDot } = goBindings(content, isCode);
+  const aliases = new Set([...imports].filter(([, path]) => path === GO_SSH).map(([name]) => name));
+  if (!sshDot && !aliases.size) return findings;
+  const source = sourceBindings(content, isCode);
+  if (!source) return findings;
+  const { tokens, word, value } = source;
+
+  // A local binding can shadow the imported package. Prefer an unresolved
+  // file to assigning its calls to the wrong provider.
+  for (let i = 0; i < tokens.length; i++) {
+    if (!aliases.has(word(i))) continue;
+    if (
+      word(i + 1) === ":=" ||
+      word(i - 1) === "var" ||
+      ((word(i - 1) === "(" || word(i - 1) === ",") && /^[a-zA-Z_*]/.test(word(i + 1)))
+    )
+      aliases.delete(word(i));
+  }
+  function packageMember(i: number) {
+    return word(i - 1) === "."
+      ? aliases.has(word(i - 2)) && word(i - 3) !== "."
+      : sshDot && word(i - 1) !== "func";
+  }
+
+  // Read a []string literal, or append(literal, constants...). Only typed
+  // constants qualify here. Quoted SSH identifiers have their own detector.
+  function preferences(start: number) {
+    let pos = start;
+    if (word(pos) !== "[" && word(pos) !== "append") pos = value(pos) ?? -1;
+    if (pos < 0) return;
+    const appending = word(pos) === "append" && word(pos + 1) === "(";
+    if (appending) pos += 2;
+    if (
+      word(pos) !== "[" ||
+      word(pos + 1) !== "]" ||
+      word(pos + 2) !== "string" ||
+      word(pos + 3) !== "{"
+    )
+      return;
+    const families = new Set<NonNullable<Finding["algorithm"]>>();
+    function constants(begin: number, end: number) {
+      if (end - begin > 256) return false;
+      for (let i = begin; i < end;) {
+        if (word(i + 1) === ".") i += 2;
+        const family = SSH_ALGORITHMS.get(word(i));
+        if (!family || !packageMember(i)) return false;
+        families.add(family);
+        if (++i < end && word(i++) !== ",") return false;
+      }
+      return true;
+    }
+    const close = tokens[pos + 3].pair;
+    if (!constants(pos + 4, close)) return;
+    if (appending && (word(close + 1) !== "," || !constants(close + 2, tokens[pos - 1].pair)))
+      return;
+    const after = appending ? tokens[pos - 1].pair + 1 : close + 1;
+    // A projection/slice or other computed expression may discard members.
+    if (word(after) === "[" || word(after) === ".") return;
+    return [...families];
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const { offset: index, text } = tokens[i];
+    const at = { file, content, index, matchLength: text.length };
+    if (
+      (text === "ParsePrivateKey" || text === "ParsePrivateKeyWithPassphrase") &&
+      packageMember(i) &&
+      word(i + 1) === "(" &&
+      tokens[i + 1].pair > i + 2
+    ) {
+      findings.push(
+        findingFromRule(rule, at, {
+          title: "Go SSH signer loading",
+          category: "signature",
+          algorithm: "unknown",
+          message:
+            "Go parses a private key into an SSH signer. The key algorithm depends on the supplied material.",
+          remediation:
+            "Inventory the SSH signing key type and review the migration plan for public-key authentication.",
+        }),
+      );
+    }
+    if (text !== "HostKeyAlgorithms" || word(i + 1) !== ":") continue;
+    const owner = tokens[i].scope - 1;
+    if (word(owner) !== "ClientConfig" || !packageMember(owner)) continue;
+    const families = preferences(i + 2);
+    if (!families?.length) continue;
+    findings.push(
+      findingFromRule(rule, at, {
+        title: "Go SSH host-key algorithm preferences",
+        category: "signature",
+        algorithm: families.length === 1 ? families[0] : "unknown",
+        message:
+          "SSH client configuration permits classical host-key signatures (" +
+          families.join(", ") +
+          "). The negotiated key is unknown.",
+        remediation:
+          "Review supported host-key signature algorithms on both ends of the SSH connection.",
+      }),
+    );
+  }
+  return findings;
+}

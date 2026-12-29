@@ -16,6 +16,8 @@
  * `EC_KEY_generate_key` is ambiguous (feeds ECDSA + ECDH), classified
  * conservatively as key-exchange-capable (hndl:true).
  */
+import { codePosition } from "../comments.js";
+import { evpKeygenCurves } from "./c-evp.js";
 import type { Detector, Finding, RuleMeta } from "../types.js";
 import { C_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cwe.js";
@@ -512,7 +514,30 @@ export const cDetector: Detector = {
     add(RE_C_ECDH, RULE_C_ECDH);
     add(RE_C_DSA, RULE_C_DSA);
     add(RE_C_DH, RULE_C_DH);
-    add(RE_C_EVP_KEYGEN, RULE_C_EVP_KEYGEN);
+    const isCode = codePosition(file, content);
+    const choices = evpKeygenCurves(content, isCode);
+    eachMatch(RE_C_EVP_KEYGEN, content, (m) => {
+      if (!isCode(m.index)) return;
+      const at = { file, content, index: m.index, matchLength: m[0].length };
+      const curves = choices.get(m.index);
+      if (!curves) {
+        findings.push(findingFromRule(RULE_C_EVP_KEYGEN, at));
+        return;
+      }
+      for (const algorithm of curves) {
+        findings.push(
+          findingFromRule(RULE_C_EVP_KEYGEN, at, {
+            algorithm,
+            confidence: "medium",
+            title: "C/OpenSSL EVP key generation (" + algorithm + " option)",
+            message:
+              "This EVP key generation context can select " +
+              algorithm +
+              ". Confirm which key agreement options are used at runtime.",
+          }),
+        );
+      }
+    });
     // `EVP_PKEY_derive` is OpenSSL's entry point for BOTH (EC)DH key agreement and the
     // symmetric KDFs (HKDF/scrypt/TLS1-PRF). Real (EC)DH always sets a peer key via
     // `EVP_PKEY_derive_set_peer`; a KDF never does. So only treat it as classical key

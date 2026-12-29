@@ -28,6 +28,7 @@
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
 import { codePosition } from "../comments.js";
+import { goSshFindings } from "./go.js";
 import {
   JS_TS_EXTENSIONS,
   DOC_EXTENSIONS,
@@ -1100,8 +1101,8 @@ function isRealSshKeyOrAlgoList(content: string, index: number, matchLen: number
 
 const RULE_SSH_PUBKEY: RuleMeta = {
   id: "ssh-public-key",
-  title: "Classical SSH public key",
-  description: "ssh-rsa / ssh-ed25519 / ssh-dss / ecdsa-sha2-* public keys",
+  title: "SSH public-key authentication",
+  description: "SSH public keys, host-key algorithm preferences and SSH signer loading",
   category: "certificate",
   severity: "low",
   confidence: "medium",
@@ -1109,7 +1110,7 @@ const RULE_SSH_PUBKEY: RuleMeta = {
   hndl: false,
   cwe: CWE_BROKEN_CRYPTO,
   sensitive: true,
-  message: "A classical SSH public key is forgeable by a quantum attacker.",
+  message: "Review SSH public-key authentication and identify the configured signing algorithms.",
   remediation:
     "Plan migration to PQC-capable SSH: prefer the mlkem768x25519-sha256 KEX (ML-KEM-768 hybrid, OpenSSH 10's default since Apr 2025); sntrup761x25519 is an acceptable interim. Rotate to PQC host keys as they land.",
 };
@@ -1160,6 +1161,11 @@ const sshCertDetector: Detector = {
   appliesTo: (f) => !hasExtension(f, DOC_EXTENSIONS),
   detect({ file, content }): Finding[] {
     const findings: Finding[] = [];
+
+    // Keep Go signer and host-key settings under this same SSH catalog entry
+    // and config scope. A signer alone never establishes its algorithm.
+    if (file.toLowerCase().endsWith(".go"))
+      findings.push(...goSshFindings(file, content, RULE_SSH_PUBKEY));
 
     // SSH public keys: ssh-rsa AAAA…, ecdsa-sha2-nistp256 …, ssh-ed25519 …
     eachMatch(RE_SSH_PUBKEY, content, (m) => {
