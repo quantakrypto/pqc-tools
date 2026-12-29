@@ -127,3 +127,13 @@ test("a name in key position is metadata, not usage", () => {
   assert.ok(inventoryFile("a.py", `hashlib.sha1(b"x")`).some((a) => a.algorithm === "SHA-1"));
   assert.ok(inventoryFile("a.json", `{"hash": "sha1"}`).some((a) => a.algorithm === "SHA-1"));
 });
+
+test("distinguishes hybrid groups and keeps inventory locations free of source", () => {
+  const names = ["X25519Kyber768", "SecP256r1MLKEM768", "X25519MLKEM768", "SecP384r1MLKEM1024"];
+  const assets = inventoryFile("tls.go", names.join(" "));
+  assert.deepEqual(assets.map((a) => a.algorithm).sort(), names.map((n) => n + " (hybrid)").sort());
+  for (const asset of assets) {
+    assert.equal(asset.count, 1);
+    assert.deepEqual(asset.locations, [{ file: "tls.go", line: 1 }]);
+  }
+});

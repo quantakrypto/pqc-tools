@@ -11,6 +11,8 @@ import {
   formatSummary,
   remediationFor,
   buildInventory,
+  buildReadinessReport,
+  verifyReadinessReport,
   defaultRegistry,
   evaluateMandates,
   fingerprintFinding,
@@ -522,4 +524,29 @@ test("remediationFor covers every algorithm family", () => {
     assert.ok(r.recommendation.length > 0);
     assert.ok(r.detail.length > 0);
   }
+});
+
+test("nested inventory locations stay redacted in JSON and evidence, including caller-supplied assets", () => {
+  const result = sampleResult();
+  const marker = "PRIVATE_FIXTURE_MARKER";
+  const f = result.findings[0];
+  f.sensitive = true;
+  f.location.snippet = marker;
+  result.inventory = buildInventory([f]);
+  assert.equal(JSON.stringify(result.inventory).includes(marker), false);
+  const example = result.inventory.assets![0].locations[0];
+  assert.deepEqual(example, {
+    file: f.location.file,
+    line: f.location.line,
+    column: f.location.column,
+  });
+  example.snippet = marker;
+  const evidence = buildReadinessReport(result);
+  assert.equal(verifyReadinessReport(JSON.parse(JSON.stringify(evidence))).valid, true);
+  for (const report of [toJson(result), evidence, toSarif(result)]) {
+    assert.equal(JSON.stringify(report).includes(marker), false);
+  }
+  f.sensitive = false;
+  assert.equal(JSON.stringify(toJson(result, { redactSnippets: true })).includes(marker), false);
+  assert.equal(example.snippet, marker);
 });

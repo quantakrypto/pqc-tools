@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { runTriage } from "../src/triage-run.js";
-import { fingerprintFinding } from "../src/index.js";
+import { fingerprintFinding, runQscan, type QscanOptions } from "../src/index.js";
 import { makeResult, makeFinding } from "./helpers.js";
 import type { TriageVerdict } from "@quantakrypto/core";
 
@@ -89,4 +89,19 @@ test("--dry-run returns a preflight and never calls the triage fn", async () => 
   });
   assert.equal(called, false);
   assert.match(out.preflight ?? "", /a\.ts/);
+});
+
+test("dry-run preserves the severity and mandate exit codes", async () => {
+  const hooks = { scanFn: async () => makeResult([makeFinding()]) };
+  for (const policy of [
+    {},
+    { severityThreshold: "critical", mandates: ["cnsa-2.0"], failNow: true },
+  ] satisfies Partial<QscanOptions>[]) {
+    const preview = await runQscan(
+      { path: ".", triage: true, dryRun: true, contextLevel: "metadata", ...policy },
+      hooks,
+    );
+    assert.equal(preview.exitCode, 1);
+    assert.match(preview.report ?? "", /src\/a.ts/);
+  }
 });

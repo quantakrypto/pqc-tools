@@ -161,7 +161,7 @@ function bomRef(key: string): string {
  * (algorithm + primitive) pair, with occurrence evidence (file:line) per
  * finding. Output is deterministic (components and occurrences are sorted).
  */
-export function toCbom(result: ScanResult): CycloneDxBom {
+export function toCbom(result: ScanResult<number | null>): CycloneDxBom {
   // Group findings by (assetType | algorithm | discriminator) so each distinct
   // cryptographic asset — an algorithm usage, a certificate, key material, or a
   // protocol — becomes its own component.
@@ -304,7 +304,7 @@ export function toCbom(result: ScanResult): CycloneDxBom {
  * CycloneDX serialNumber identifies a specific BOM instance. Findings are already in
  * a stable order (scan.ts sorts by file/line/ruleId).
  */
-function stableUuid(result: ScanResult): string {
+function stableUuid(result: ScanResult<number | null>): string {
   const hash = createHash("sha256").update(`${result.root}|${result.toolVersion}`, "utf8");
   for (const f of result.findings) {
     hash.update(`\n${f.ruleId}@${f.location.file}:${f.location.line}:${f.location.column ?? 0}`);

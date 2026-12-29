@@ -4,6 +4,7 @@
  * is emitted with raw escape codes and is off by default.
  */
 import type { AlgorithmFamily, Finding, RuleMeta, ScanResult, Severity } from "./types.js";
+import { reportAssets } from "./inventory.js";
 import { VERSION } from "./version.js";
 import { SEVERITY_ORDER, sarifLevel } from "./severity.js";
 import { ANALYZABLE_LANGUAGES_LABEL } from "./detect-utils.js";
@@ -150,7 +151,7 @@ function exposureProperties(exposure: FindingExposure | undefined): Record<strin
 }
 
 /** Serialize a scan result as SARIF 2.1.0. */
-export function toSarif(result: ScanResult, opts?: ReportOptions): SarifLog {
+export function toSarif(result: ScanResult<number | null>, opts?: ReportOptions): SarifLog {
   const redactSnippets = opts?.redactSnippets ?? false;
   // Build the rule set and collect the CWE taxa referenced by any rule. When a
   // full catalog is supplied, advertise every rule (even ones that didn't fire);
@@ -313,7 +314,10 @@ function securitySeverity(severity: Severity): string {
 }
 
 /** Serialize a scan result as a plain JSON-friendly object. */
-export function toJson(result: ScanResult, opts?: ReportOptions): Record<string, unknown> {
+export function toJson(
+  result: ScanResult<number | null>,
+  opts?: ReportOptions,
+): Record<string, unknown> {
   const redactSnippets = opts?.redactSnippets ?? false;
   const hndl = opts?.hndl;
   return {
@@ -326,6 +330,7 @@ export function toJson(result: ScanResult, opts?: ReportOptions): Record<string,
     ...(result.diagnostics ? { diagnostics: result.diagnostics } : {}),
     inventory: {
       readinessScore: result.inventory.readinessScore,
+      ...(result.inventory.readinessScore === null ? { readinessStatus: "unknown" } : {}),
       hndlCount: result.inventory.hndlCount,
       bySeverity: result.inventory.bySeverity,
       byCategory: result.inventory.byCategory,
@@ -335,7 +340,7 @@ export function toJson(result: ScanResult, opts?: ReportOptions): Record<string,
       // describe what is wrong. Omitted when empty rather than sent as [], so a
       // consumer can tell "scanned, found no cryptography" from "produced by a
       // version that predates this".
-      ...(result.inventory.assets?.length ? { assets: result.inventory.assets } : {}),
+      ...(result.inventory.assets?.length ? { assets: reportAssets(result.inventory.assets) } : {}),
     },
     ...(hndl ? { hndl: hndlSummaryBlock(hndl) } : {}),
     // Compliance-mandate evaluation (`--mandate`): the machine-readable verdicts
@@ -365,6 +370,7 @@ export function toJson(result: ScanResult, opts?: ReportOptions): Record<string,
         message: f.message,
         remediation: f.remediation,
         cwe: f.cwe,
+        ...(f.advisory ? { advisory: f.advisory } : {}),
         location: {
           file: f.location.file,
           line: f.location.line,
@@ -563,7 +569,7 @@ export function formatTierGuidance(
   }
   if (tier === "category-5") {
     out.push(
-      "  CNSA 2.0 mandates ML-KEM-1024 / ML-DSA-87 for national-security systems and long-lived secrets (2030/2033 milestones).",
+      "  CNSA 2.0 mandates ML-KEM-1024 / ML-DSA-87 for national-security systems (2030/2031 milestones).",
     );
   }
   return out;

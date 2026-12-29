@@ -51,6 +51,8 @@ const json = toJson(result);                          // structured object
 Recursively scans a directory (or a single file) and returns findings, an
 inventory, file count, timing, and the tool version.
 
+Inventory asset locations contain file paths and coordinates only. Both JSON and evidence serializers remove source snippets from inventory locations, including those in caller-supplied inventories.
+
 ```ts
 interface ScanOptions {
   root: string;                 // directory or single file
@@ -231,7 +233,7 @@ shell out or make a network request):
 - **`scanAdvisories(root, opts?): Promise<{ findings; diagnostics }>`** — shells
   out (`execFile`, bounded timeout + buffer, in a try/catch — the blessed
   `changed.ts` pattern) to each present ecosystem's own audit tool
-  (`cargo audit --json`, `pip-audit --format json`, `npm audit --json`) and turns
+  (`cargo audit --json`, `pip-audit --format json --disable-pip --no-deps --strict -r FILE`, `npm audit --json`) and turns
   its advisories into `dep-advisory` (`category: "dependency"`) findings. A
   missing tool (`ENOENT`) or any error degrades to a diagnostic string, never
   throws. `DEP_ADVISORY_RULE` is the generic SARIF catalog entry.
@@ -274,7 +276,7 @@ remediationFor("ECDH");
 // { algorithm: "ECDH", recommendation: "hybrid X25519MLKEM768 (ML-KEM-768)", detail: … }
 
 remediationForTier("ECDH", "category-5");
-// recommendation mentions ML-KEM-1024; detail cites CNSA 2.0 (2030/2033 milestones)
+// recommendation mentions ML-KEM-1024; detail cites CNSA 2.0 (2030/2031 milestones)
 ```
 
 `STATEFUL_HBS_NOTE` / `statefulHbsApplies(algorithm)` surface the SP 800-208
@@ -283,10 +285,7 @@ signing (stateful — use only with rigorous state management).
 
 ### Baseline (`fingerprintFinding`, `baselineFromFindings`, `applyBaseline`, `loadBaseline`, `saveBaseline`)
 
-The single canonical baseline scheme shared by qScan and the Action. A baseline
-is `{ version, fingerprints: string[] }`. A fingerprint is the SHA-256 hex of
-`ruleId|file|normalizedSnippet` — **line-insensitive** (survives line shifts)
-and snippet-whitespace-normalized (survives reformatting).
+qScan and the Action share a version 2 baseline with sorted, unique `fingerprints` and an optional `counts` map for repeated occurrences. Each source fingerprint covers the rule, file and whitespace-normalized snippet. Advisory fingerprints also distinguish packages and advisory IDs. Version 1 baselines accept one occurrence per matching source fingerprint. Review additional occurrences and advisories before regenerating a baseline. Pass `{ strict: true }` to `loadBaseline` to surface missing files and malformed data.
 
 ```ts
 import { saveBaseline, loadBaseline, applyBaseline } from "@quantakrypto/core";

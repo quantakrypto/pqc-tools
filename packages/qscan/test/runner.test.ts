@@ -5,13 +5,13 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { EXIT, renderReport, runQscan } from "../src/index.js";
-import { fingerprint } from "../src/baseline.js";
+import { BASELINE_VERSION, fingerprint } from "../src/baseline.js";
 import { makeFinding, makeResult } from "./helpers.js";
 import type { Finding, TriageVerdict } from "@quantakrypto/core";
 
@@ -150,7 +150,7 @@ test("--write-baseline writes a valid file to disk", async () => {
       { scanFn: async () => makeResult([makeFinding(), makeFinding({ ruleId: "ecdh-usage" })]) },
     );
     const parsed = JSON.parse(await readFile(path, "utf8"));
-    assert.equal(parsed.version, 1);
+    assert.equal(parsed.version, BASELINE_VERSION);
     assert.equal(parsed.fingerprints.length, 2);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -175,4 +175,21 @@ test("human report mentions readiness score and a next step", async () => {
 test("clean scan reports zero findings", async () => {
   const run = await runQscan({ path: "." }, scannerFor());
   assert.match(run.report ?? "", /No quantum-vulnerable cryptography detected/);
+});
+
+test("audit retains independent inventory without counting vulnerable assets twice", async (t) => {
+  const path = await mkdtemp(join(tmpdir(), "qscan-audit-"));
+  t.after(() => rm(path, { recursive: true, force: true }));
+  await writeFile(join(path, "package.json"), "{}");
+  await writeFile(
+    join(path, "app.js"),
+    `crypto.createECDH('prime256v1');
+const algorithms = ["ML-KEM-768","AES-256"];`,
+  );
+  const { result } = await runQscan({ path, audit: true });
+  assert.ok(result.findings.some((f) => f.ruleId === "provenance-repo-missing"));
+  const assets = result.inventory.assets ?? [];
+  for (const name of ["AES-256", "ML-KEM", "ECDH"]) {
+    assert.equal(assets.find((a) => a.algorithm === name)?.count, 1, name);
+  }
 });

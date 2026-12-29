@@ -192,6 +192,12 @@ export async function main(argv: readonly string[]): Promise<number> {
     return EXIT.ERROR;
   }
 
+  if (!options.quiet && run.auditDiagnostics) {
+    for (const d of run.auditDiagnostics) {
+      process.stderr.write(`qscan: audit: ${d}\n`);
+    }
+  }
+
   // --write-baseline: report what was written and stop.
   if (run.baselineWritten) {
     if (!options.quiet) {
@@ -223,12 +229,6 @@ export async function main(argv: readonly string[]): Promise<number> {
 
   if (!options.quiet && run.suppressed.length > 0) {
     process.stderr.write(`qscan: suppressed ${run.suppressed.length} finding(s) via baseline\n`);
-  }
-
-  if (!options.quiet && run.auditDiagnostics) {
-    for (const d of run.auditDiagnostics) {
-      process.stderr.write(`qscan: audit: ${d}\n`);
-    }
   }
 
   return run.exitCode;

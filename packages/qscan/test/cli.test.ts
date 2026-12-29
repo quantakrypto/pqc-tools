@@ -248,3 +248,15 @@ test("crypto-agility with no subcommand is a usage error (exit 2)", async () => 
   assert.equal(code, EXIT.ERROR);
   assert.match(err, /requires a subcommand/);
 });
+
+test("writing a baseline still reports skipped Python audits", async (t) => {
+  const dir = await makeCleanFixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, "pyproject.toml"), '[project]\nname = "demo"\n');
+  const { code, err } = await capture(() =>
+    main([dir, "--audit", "--write-baseline", join(dir, "baseline.json")]),
+  );
+  assert.equal(code, EXIT.OK);
+  assert.match(err, /pyproject\.toml skipped/);
+  assert.match(err, /wrote baseline/);
+});
