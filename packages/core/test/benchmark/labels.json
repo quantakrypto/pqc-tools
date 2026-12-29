@@ -922,7 +922,7 @@
       },
       {
         "ruleId": "rust-signingkey-bare",
-        "algorithm": "unknown",
+        "algorithm": "EdDSA",
         "hndl": false
       },
       {

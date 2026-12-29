@@ -280,6 +280,9 @@ const RUST_ALIASABLE: Record<string, RuleMeta> = {
   "x25519_dalek::StaticSecret": RULE_RUST_X25519,
   "x448::Secret": RULE_RUST_X448,
   "ed25519_dalek::SigningKey": RULE_RUST_ED25519,
+  "p256::ecdsa::SigningKey": RULE_RUST_ECDSA,
+  "p384::ecdsa::SigningKey": RULE_RUST_ECDSA,
+  "k256::ecdsa::SigningKey": RULE_RUST_ECDSA,
   "ed25519_dalek::Keypair": RULE_RUST_ED25519,
   "ed25519_dalek::SecretKey": RULE_RUST_ED25519,
 };
@@ -289,6 +292,7 @@ const RUST_ALIASABLE: Record<string, RuleMeta> = {
 function rustBindings(content: string, isCode: (position: number) => boolean) {
   const aliases = new Map<string, RuleMeta>();
   const ring = new Set<string>();
+  const signingTypes = new Set<RuleMeta | undefined>();
   let secp = false;
   const imports = /\buse\s+([\w:]+)::(?:\{([^}]*)\}|(\w+(?:\s+as\s+\w+)?))\s*;/g;
   for (const m of content.matchAll(imports)) {
@@ -304,10 +308,21 @@ function rustBindings(content: string, isCode: (position: number) => boolean) {
       if (crate === "ring::agreement" && original === "EphemeralPrivateKey") ring.add(local);
       if (crate === "secp256k1" && original === "Secp256k1") secp = true;
       const rule = RUST_ALIASABLE[crate + "::" + original];
-      if (alias && alias !== original && rule) aliases.set(alias, rule);
+      if (local === "SigningKey") {
+        signingTypes.add(original === "SigningKey" ? rule : undefined);
+      } else if (alias && alias !== original && rule) aliases.set(alias, rule);
     }
   }
-  return { aliases, ring, secp };
+  // Bare constructors retain their existing rule identity and confidence.
+  // Never transfer a name across module boundaries or a local redefinition.
+  const signingKey =
+    signingTypes.size === 1 &&
+    ![
+      ...content.matchAll(/\b(?:mod\s+\w+\s*\{|(?:type|struct|enum|trait|union)\s+SigningKey\b)/g),
+    ].some((m) => isCode(m.index))
+      ? [...signingTypes][0]
+      : undefined;
+  return { aliases, ring, secp, signingKey };
 }
 
 /** Detects classical asymmetric crypto in Rust (rsa, ring, dalek, p256/k256). */
@@ -360,7 +375,18 @@ export const rustDetector: Detector = {
     add(RE_RUST_OPENSSL_DH, RULE_RUST_OPENSSL_DH);
     add(RE_RUST_RING_X25519, RULE_RUST_RING_X25519);
     add(RE_RUST_BARE_X25519, RULE_RUST_BARE_X25519);
-    add(RE_RUST_BARE_SIGNINGKEY, RULE_RUST_BARE_SIGNINGKEY);
+    const { aliases, ring, secp, signingKey } = rustBindings(content, isCode);
+    add(
+      RE_RUST_BARE_SIGNINGKEY,
+      signingKey
+        ? {
+            ...RULE_RUST_BARE_SIGNINGKEY,
+            algorithm: signingKey.algorithm,
+            title: signingKey.title,
+            message: signingKey.message,
+          }
+        : RULE_RUST_BARE_SIGNINGKEY,
+    );
     // jsonwebtoken Algorithm enum variants — resolve the family per match: the
     // RS*/PS* variants are RSASSA (RSA), ES* is ECDSA, EdDSA is Ed25519.
     eachMatch(RE_RUST_JWT_ALG, content, (m) => {
@@ -378,7 +404,6 @@ export const rustDetector: Detector = {
     add(RE_RUST_TLS_ACCEPT_INVALID, RULE_RUST_TLS_ACCEPT_INVALID);
     add(RE_RUST_TLS_DANGEROUS, RULE_RUST_TLS_DANGEROUS);
 
-    const { aliases, ring, secp } = rustBindings(content, isCode);
     if (aliases.size || ring.size) {
       eachMatch(
         /(?<![:\w])(\w+)::(new|random|random_from_rng|generate|from_bytes)\s*\(\s*(?:&\s*(ECDH_P256|ECDH_P384)\b)?/g,
