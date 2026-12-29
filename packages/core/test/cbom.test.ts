@@ -4,7 +4,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { toCbom, buildInventory } from "../src/index.js";
+import { inventoryFile } from "../src/inventory-scan.js";
+import { toCbom, buildInventory, buildReadinessReport } from "../src/index.js";
 import type { CbomComponent, Finding, ScanResult } from "../src/index.js";
 
 /** Read a namespaced CycloneDX component property (the quantum posture flags). */
@@ -253,4 +254,96 @@ test("CBOM uses valid primitives and marks classical unknown-family findings vul
     (c) => prop(c, "quantakrypto:quantumVulnerable") === "true",
   );
   assert.ok(anyVulnerable, "classical findings report quantumVulnerable:true");
+});
+
+test("a clean scan includes independently inventoried primitives in the CBOM and evidence", () => {
+  const r = result([]);
+  const assets = inventoryFile(
+    "crypto.js",
+    [
+      "ML-KEM-768",
+      "ML-DSA-65",
+      "X25519MLKEM768",
+      "ChaCha20",
+      "SHA-256",
+      ...Array<string>(8).fill("AES-256"),
+    ].join("\n"),
+  );
+  r.inventory = buildInventory([], assets);
+  r.inventory.assets![0].locations[0].snippet = "SOURCE_MARKER";
+  const bom = toCbom(r);
+  assert.equal(bom.components.length, 6);
+  for (const [prefix, primitive] of [
+    ["ML-KEM", "kem"],
+    ["ML-DSA", "signature"],
+    ["X25519MLKEM768", "key-agree"],
+    ["ChaCha20", "stream-cipher"],
+    ["SHA-256", "hash"],
+    ["AES-256", "block-cipher"],
+  ]) {
+    const c = bom.components.find((c) => c.name.startsWith(prefix))!;
+    assert.equal(c.cryptoProperties.assetType, "algorithm");
+    const algorithm = c.cryptoProperties.algorithmProperties as Record<string, unknown>;
+    assert.equal(algorithm.primitive, primitive);
+    assert.equal(algorithm.nistQuantumSecurityLevel, undefined);
+    assert.equal(algorithm.classicalSecurityLevel, undefined);
+    assert.equal(prop(c, "quantakrypto:quantumVulnerable"), "false");
+    assert.equal(prop(c, "quantakrypto:harvestNowDecryptLater"), "false");
+    assert.equal(
+      prop(c, "quantakrypto:posture"),
+      ["hash", "block-cipher", "stream-cipher"].includes(primitive)
+        ? "not-quantum-relevant"
+        : "quantum-safe",
+    );
+  }
+  const aes = bom.components.find((c) => c.name.startsWith("AES-256"))!;
+  assert.equal(prop(aes, "quantakrypto:occurrenceCount"), "8");
+  assert.equal((aes.evidence!.occurrences as unknown[]).length, 5);
+  assert.doesNotMatch(JSON.stringify(bom), /SOURCE_MARKER|snippet/);
+  const report = buildReadinessReport(r);
+  assert.deepEqual(report.cbom, bom);
+  assert.doesNotMatch(JSON.stringify(report), /SOURCE_MARKER|snippet/);
+  assert.equal(r.inventory.readinessScore, 100);
+});
+
+test("inventory rollups do not duplicate classified findings and their locations", () => {
+  const r = result([
+    f({ algorithm: "RSA", category: "certificate", ruleId: "pem-rsa-private-key" }),
+    f({ algorithm: "RSA", category: "signature", location: { file: "b.ts", line: 1 } }),
+  ]);
+  r.inventory = buildInventory(r.findings, inventoryFile("c.ts", "AES-256"));
+  const bom = toCbom(r);
+  assert.equal(bom.components.length, 3);
+  assert.equal(new Set(bom.components.map((c) => c["bom-ref"])).size, 3);
+  assert.ok(bom.components.every((c) => prop(c, "quantakrypto:occurrenceCount") === "1"));
+  assert.deepEqual(
+    bom.components
+      .filter((c) => c.name.startsWith("RSA"))
+      .map((c) => c.cryptoProperties.assetType)
+      .sort(),
+    ["algorithm", "related-crypto-material"],
+  );
+  const onlyInventory = toCbom({ ...r, findings: [] });
+  assert.equal(onlyInventory.components.length, 2);
+  assert.ok(onlyInventory.components.some((c) => c.name.startsWith("RSA")));
+});
+
+test("CBOM identity covers counts and locations beyond finding sets, independent of order and time", () => {
+  const r = result([]);
+  r.inventory = buildInventory([], inventoryFile("a.ts", "AES-256 ML-KEM-768 AES-256"));
+  const before = toCbom(r);
+  r.inventory.assets!.reverse();
+  for (const a of r.inventory.assets!) a.locations.reverse();
+  assert.deepEqual(toCbom(r), before);
+  r.finishedAt = "2027-01-01T00:00:00Z";
+  assert.equal(toCbom(r).serialNumber, before.serialNumber);
+  r.inventory.assets![0].count += 1;
+  const more = toCbom(r);
+  assert.notEqual(more.serialNumber, before.serialNumber);
+  assert.deepEqual(
+    more.components.map((c) => c["bom-ref"]),
+    before.components.map((c) => c["bom-ref"]),
+  );
+  r.inventory.assets![0].locations[0].line = 42;
+  assert.notEqual(toCbom(r).serialNumber, more.serialNumber);
 });

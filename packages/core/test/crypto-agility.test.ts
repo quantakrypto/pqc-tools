@@ -232,3 +232,23 @@ test("validate accepts a hand-written minimal manifest", () => {
   };
   assert.equal(validateCryptoAgilityManifest(minimal).valid, true);
 });
+
+test("CBOM summary keeps independent inventory observations separate from finding totals", () => {
+  const r = result([f({})]);
+  r.inventory = buildInventory(r.findings, [
+    {
+      algorithm: "AES-256",
+      kind: "symmetric",
+      posture: "not-quantum-relevant",
+      count: 8,
+      locations: [],
+    },
+  ]);
+  const m = buildCryptoAgilityManifest(r, { generatedAt: GENERATED_AT });
+  assert.equal(m.cbomSummary.assetCount, 2);
+  assert.equal(m.posture.quantumVulnerable.total, 1);
+  assert.deepEqual(m.cbomSummary.algorithmFamilies, [
+    { family: "AES-256", count: 8, quantumVulnerable: false },
+    { family: "ECDH", count: 1, quantumVulnerable: true },
+  ]);
+});
