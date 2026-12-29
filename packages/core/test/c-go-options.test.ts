@@ -188,3 +188,64 @@ test("Go SSH names in prose, inactive imports, unrelated receivers and arbitrary
   ])
     assert.deepEqual(ssh(code), [], code);
 });
+
+function x509(code: string) {
+  return run("keys.go", code)
+    .filter((f) => f.ruleId === "go-x509-parse")
+    .map((f) => f.algorithm);
+}
+
+test("Go x509 key methods select exactly one declared family per operation", () => {
+  const methods = [
+    "ParsePKCS1PrivateKey",
+    "ParsePKCS1PublicKey",
+    "MarshalPKCS1PrivateKey",
+    "MarshalPKCS1PublicKey",
+    "ParseECPrivateKey",
+    "MarshalECPrivateKey",
+  ];
+  for (const [spec, prefix] of [
+    ["", "x509."],
+    ["keys ", "keys."],
+    [". ", ""],
+  ]) {
+    const code =
+      "import " +
+      spec +
+      '"crypto/x509"\n' +
+      methods.map((method) => prefix + method + "(input)").join("\n");
+    assert.deepEqual(x509(code), ["RSA", "RSA", "RSA", "RSA", "ECDSA", "ECDSA"], code);
+  }
+  assert.deepEqual(x509("parse := x509.ParsePKCS1PrivateKey"), ["RSA"]);
+});
+
+test("Go x509 general key and certificate formats keep the algorithm unresolved", () => {
+  const methods = [
+    "ParsePKCS8PrivateKey",
+    "MarshalPKCS8PrivateKey",
+    "ParsePKIXPublicKey",
+    "MarshalPKIXPublicKey",
+    "ParseCertificate",
+    "ParseCertificates",
+    "ParseCertificateRequest",
+    "CreateCertificate",
+    "CreateCertificateRequest",
+  ];
+  for (const method of methods)
+    assert.deepEqual(x509("x509." + method + "(input)"), ["unknown"], method);
+});
+
+test("Go x509 excludes other providers, lookalikes, comments and strings", () => {
+  for (const code of [
+    'import "example.invalid/x509"\nx509.ParsePKCS1PrivateKey(key)',
+    'import cert "crypto/x509"\nx509.ParsePKCS1PrivateKey(key)',
+    'import cert "crypto/x509"\nfunc f(cert *Provider){cert.ParseECPrivateKey(key)}',
+    "func f(){x509:=localProvider();x509.ParsePKCS1PrivateKey(key)}",
+    "other.x509.ParseECPrivateKey(key)",
+    "x509.ParseECPrivateKeyExample(key)",
+    "// x509.ParsePKCS1PrivateKey(key)",
+    'const docs = "x509.MarshalPKCS1PublicKey(key)"',
+    "const docs = \x60x509.MarshalECPrivateKey(key)\x60",
+  ])
+    assert.deepEqual(x509(code), [], code);
+});

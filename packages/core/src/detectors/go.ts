@@ -12,6 +12,7 @@
  *   - crypto/elliptic — GenerateKey / ScalarMult (classic pre-1.20 ECDH)
  *   - crypto/ed25519 — GenerateKey, Sign, Verify
  *   - crypto/dsa   — GenerateKey, GenerateParameters (deprecated)
+ *   - crypto/x509  — RSA and ECDSA key handlers, generic key and certificate APIs
  *   - crypto/tls   — InsecureSkipVerify, legacy MinVersion (transport config hygiene)
  *
  * HNDL policy mirrors the other detectors: KEM / key agreement (RSA encryption,
@@ -256,13 +257,10 @@ const RULE_GO_JWT_SIGNINGMETHOD: RuleMeta = {
   remediation: "ML-DSA-65 (FIPS 204); track IETF PQC JOSE/COSE algorithms",
 };
 
-// The x509 PEM/DER key + certificate layer: parsing/marshalling classical RSA,
-// EC and PKIX key material and X.509 certificates. This is the "handles classical
-// keys" surface the Sign/Verify/GenerateKey rules miss — a key-loading utility
-// (`x509.ParsePKCS8PrivateKey`) touches quantum-vulnerable material without ever
-// naming rsa/ecdsa. Family is ambiguous at the parse site, so `unknown`.
+// Include function references as well as calls. Only PKCS#1 and EC handlers
+// specify a key type. PKCS#8, PKIX and certificates need the actual input.
 const RE_GO_X509_PARSE =
-  /\bx509\.(?:ParsePKCS1PrivateKey|ParsePKCS8PrivateKey|ParsePKIXPublicKey|ParseECPrivateKey|ParsePKCS1PublicKey|MarshalPKCS1PrivateKey|MarshalPKCS8PrivateKey|MarshalPKIXPublicKey|MarshalECPrivateKey|ParseCertificates?|ParseCertificateRequest|CreateCertificate|CreateCertificateRequest)\b/g;
+  /(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?((?:Parse|Marshal)(?:PKCS1(?:Private|Public)Key|ECPrivateKey|PKCS8PrivateKey|PKIXPublicKey)|ParseCertificates|(?:Parse|Create)Certificate(?:Request)?)\b/g;
 const RULE_GO_X509_PARSE: RuleMeta = {
   id: "go-x509-parse",
   title: "Go x509 classical key/certificate handling",
@@ -344,6 +342,7 @@ const GO_SSH = "golang.org/x/crypto/ssh";
 function goBindings(content: string, isCode: (index: number) => boolean) {
   const imports = new Map<string, string>();
   let sshDot = false;
+  let x509Dot = false;
   let dots = 0;
   const bare = new Map<string, RuleMeta | undefined>();
   for (const block of content.matchAll(/\bimport\b\s*(?:\(([^)]{0,16384})\)|([^\r\n]+))/g)) {
@@ -368,6 +367,7 @@ function goBindings(content: string, isCode: (index: number) => boolean) {
       if (alias === ".") {
         dots++;
         if (path === GO_SSH) sshDot = true;
+        if (path === "crypto/x509") x509Dot = true;
         for (const [method, rule] of Object.entries(GO_CALLS.get(path) ?? {})) {
           bare.set(method, bare.has(method) ? undefined : rule);
         }
@@ -376,7 +376,23 @@ function goBindings(content: string, isCode: (index: number) => boolean) {
       }
     }
   }
-  return { imports, bare, sshDot: sshDot && dots === 1 };
+  return { imports, bare, sshDot: sshDot && dots === 1, x509Dot: x509Dot && dots === 1 };
+}
+
+function dropShadowedAliases(aliases: Set<string>, source: ReturnType<typeof sourceBindings>) {
+  if (!source) return;
+  const { tokens, word } = source;
+  // A local binding can shadow the imported package. Prefer an unresolved
+  // file to assigning its calls to the wrong provider.
+  for (let i = 0; i < tokens.length; i++) {
+    if (!aliases.has(word(i))) continue;
+    if (
+      word(i + 1) === ":=" ||
+      word(i - 1) === "var" ||
+      ((word(i - 1) === "(" || word(i - 1) === ",") && /^[a-zA-Z_*]/.test(word(i + 1)))
+    )
+      aliases.delete(word(i));
+  }
 }
 
 /** Detects classical asymmetric crypto in Go source (crypto/* standard library). */
@@ -421,7 +437,7 @@ export const goDetector: Detector = {
           ),
       );
 
-    const { imports, bare } = goBindings(content, isCode);
+    const { imports, bare, x509Dot } = goBindings(content, isCode);
     eachMatch(
       /(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?([A-Z]\w*)\s*\(/g,
       content,
@@ -439,7 +455,29 @@ export const goDetector: Detector = {
     add(RE_GO_SCALAR, RULE_GO_ECDH_CLASSIC);
     add(RE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_SKIP_VERIFY);
     add(RE_GO_TLS_LEGACY_VERSION, RULE_GO_TLS_LEGACY_VERSION);
-    add(RE_GO_X509_PARSE, RULE_GO_X509_PARSE);
+    if (content.includes("x509")) {
+      const aliases = new Set(
+        [...imports].filter(([, path]) => path === "crypto/x509").map(([name]) => name),
+      );
+      if (!imports.has("x509")) aliases.add("x509");
+      dropShadowedAliases(aliases, sourceBindings(content, isCode));
+      eachMatch(RE_GO_X509_PARSE, content, (m) => {
+        const [, name, method] = m;
+        if (!(name ? aliases.has(name) : x509Dot) || !isCode(m.index)) return;
+        const algorithm = method.includes("PKCS1")
+          ? "RSA"
+          : method.endsWith("ECPrivateKey")
+            ? "ECDSA"
+            : "unknown";
+        findings.push(
+          findingFromRule(
+            RULE_GO_X509_PARSE,
+            { file, content, index: m.index, matchLength: m[0].length },
+            { algorithm },
+          ),
+        );
+      });
+    }
 
     // Identifier-form golang-jwt signing methods (jwt.SigningMethodRS256, …).
     // Refine the umbrella "unknown" algorithm per match: m[1] is the RS/PS/ES
@@ -487,17 +525,7 @@ export function goSshFindings(file: string, content: string, rule: RuleMeta): Fi
   if (!source) return findings;
   const { tokens, word, value } = source;
 
-  // A local binding can shadow the imported package. Prefer an unresolved
-  // file to assigning its calls to the wrong provider.
-  for (let i = 0; i < tokens.length; i++) {
-    if (!aliases.has(word(i))) continue;
-    if (
-      word(i + 1) === ":=" ||
-      word(i - 1) === "var" ||
-      ((word(i - 1) === "(" || word(i - 1) === ",") && /^[a-zA-Z_*]/.test(word(i + 1)))
-    )
-      aliases.delete(word(i));
-  }
+  dropShadowedAliases(aliases, source);
   function packageMember(i: number) {
     return word(i - 1) === "."
       ? aliases.has(word(i - 2)) && word(i - 3) !== "."
