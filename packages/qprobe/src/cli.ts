@@ -56,6 +56,10 @@ function formatHuman(result: RunResult): string {
 }
 
 async function main(): Promise<number> {
+  if (process.argv.length === 3 && process.argv[2] === "--version") {
+    console.log(`qprobe ${VERSION}`);
+    return EXIT.OK;
+  }
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     console.log(HELP);

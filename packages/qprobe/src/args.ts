@@ -110,6 +110,7 @@ OPTIONS
                           Output format (default: human). --json / --sarif / --cbom
                           are aliases. SARIF 2.1.0 and CycloneDX 1.6 CBOM compose
                           with qScan output (same formats).
+  --version               Print the installed qprobe version and exit.
   -h, --help              Show this help.
 
 EXAMPLES

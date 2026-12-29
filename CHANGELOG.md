@@ -18,6 +18,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 - Inventory dependency cryptography from npm locks, CycloneDX or explicit release identifiers. Public lookups require explicit per-release approval.
 - Scan coverage, finding confidence, optional CI enforcement and additive local detector packs.
 - Save, review and apply exact remediation plans offline with a reviewed digest and fresh checks.
+- `qprobe --version` and `sieve --version` report the installed version offline, matching `qscan` and `qremediate`.
 - A standalone VS Code extension with live local diagnostics, workspace scanning and inventory navigation.
 
 ### Changed

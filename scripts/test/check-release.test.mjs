@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -66,4 +68,20 @@ test("runtime versions, both MCP versions, registry identity and latest changelo
   fails("packages/mcp/server.json", (server) => (server.packages[0].version = "0.0.0"));
   fails("packages/mcp/server.json", (server) => (server.packages[0].identifier = "other"));
   fails("packages/mcp/server.json", (server) => (server.name = "other"));
+});
+
+test("all built CLIs report the same version without starting operational work", () => {
+  for (const [bin, entry] of Object.entries({
+    qscan: "qscan/dist/cli.js",
+    qremediate: "qscan/dist/remediate-bin.js",
+    qprobe: "qprobe/dist/cli.js",
+    sieve: "sieve/dist/cli.js",
+  })) {
+    const path = fileURLToPath(new URL("../../packages/" + entry, import.meta.url));
+    const output = execFileSync(process.execPath, [path, "--version"], {
+      encoding: "utf8",
+      timeout: 10000,
+    });
+    assert.equal(output.trim(), bin + " " + version);
+  }
 });
