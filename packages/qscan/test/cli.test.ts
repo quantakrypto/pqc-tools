@@ -388,3 +388,66 @@ test("diff reads saved redacted JSON offline, and does not infer resolutions fro
   assert.equal(bad.code, EXIT.ERROR);
   assert.doesNotMatch(bad.err, /private text/);
 });
+
+test("dependencies is offline by default and preserves local evidence on optional transport failure", async (t) => {
+  const dir = await makeCleanFixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const lock = join(dir, "package-lock.json");
+  const cbom = join(dir, "package.cdx.json");
+  const local = "pkg:npm/local-only@1.0.0";
+  const remote = "pkg:npm/public-demo@2.0.0";
+  const raw = JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      "": { dependencies: { "local-only": "1.0.0" } },
+      "node_modules/local-only": { version: "1.0.0", private: true },
+      "node_modules/public-demo": {
+        version: "2.0.0",
+        resolved: "https://registry.npmjs.org/public-demo/-/public-demo-2.0.0.tgz",
+      },
+    },
+  });
+  await writeFile(lock, raw);
+  await writeFile(
+    cbom,
+    JSON.stringify({
+      bomFormat: "CycloneDX",
+      specVersion: "1.6",
+      metadata: { component: { purl: local } },
+      components: [
+        {
+          type: "cryptographic-asset",
+          name: "fixture",
+          cryptoProperties: { assetType: "algorithm" },
+        },
+      ],
+    }),
+  );
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls.push(init.body);
+    throw new Error("fixture transport unavailable");
+  });
+  const args = ["dependencies", lock, "--cbom", cbom];
+  const offline = await capture(() => main(args));
+  assert.equal(offline.code, 0, offline.err);
+  assert.deepEqual(
+    JSON.parse(offline.out).packages.map((p) => p.status),
+    ["detected", "unknown"],
+  );
+  assert.equal((await capture(() => main([...args, "-o", lock]))).code, 2);
+  assert.equal((await capture(() => main([...args, "--opencbom", remote, "-o", lock]))).code, 2);
+  assert.equal(await readFile(lock, "utf8"), raw);
+  assert.equal((await capture(() => main([...args, "--opencbom", local]))).code, 2);
+  assert.equal((await capture(() => main([...args, "--opencbom"]))).code, 2);
+  assert.equal((await capture(() => main(["dependencies", "--purl", remote]))).code, 0);
+  assert.deepEqual(calls, []);
+  const failed = await capture(() => main([...args, "--opencbom", remote]));
+  assert.equal(failed.code, 2);
+  assert.match(failed.err, /incomplete/);
+  assert.deepEqual(calls, [JSON.stringify({ purls: [remote] })]);
+  const report = JSON.parse(failed.out);
+  assert.equal(report.lookup.complete, false);
+  assert.equal(report.packages[0].status, "detected");
+  assert.equal(report.packages[1].reason, "lookup-failed");
+});

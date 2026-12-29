@@ -13,10 +13,19 @@ export const HELP_TEXT = `qscan — find quantum-vulnerable cryptography in any 
 USAGE
   qscan [path] [options]
   qscan diff <before.json> <after.json> [--format human|json]  Compare saved reports offline
+  qscan dependencies <file>     Inventory a package-lock or CycloneDX SBOM
+  qscan dependencies --purl <purl>  Inventory explicit versioned PURLs (repeatable)
   qscan hndl init [path]        Scaffold an hndl.yml data map (see --hndl)
   qscan crypto-agility emit [path]    Write a crypto-agility manifest (exits 0)
   qscan crypto-agility validate <file>  Check a local v1 or v2 manifest
   qscan crypto-agility verify <file>  Check v2 against --source, --repository and --commit
+
+DEPENDENCY INVENTORY
+  --cbom <file>                 Match a local CycloneDX 1.6 package CBOM by exact
+                                PURL (repeatable). Output is JSON. Use -o for a new file.
+  --opencbom <public-purl>      Send only this explicitly approved public PURL to
+                                opencbom.com (repeatable, up to 100). Off by default.
+                                See docs/roadmap-features/06-dependencies.md
 
 ARGUMENTS
   path                          Directory or file to scan (default: ".")
@@ -111,8 +120,8 @@ OPTIONS
                                 into the report and the exit code. A missing tool
                                 or a network hiccup degrades to a diagnostic on
                                 stderr, never a failure. Requires the ecosystem's
-                                audit tool on PATH; the provenance HEAD request is
-                                the only network call qScan itself makes
+                                audit tool on PATH and sends a provenance HEAD
+                                request for the declared source repository
   --crypto-agility              Emit a crypto-agility posture manifest instead of a
                                 scan report (equivalent to "crypto-agility emit";
                                 always exits 0). A well-known-URL JSON document any

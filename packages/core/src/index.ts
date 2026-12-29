@@ -270,3 +270,11 @@ export type {
   CryptoAgilityProfileV2,
   CryptoAgilityV2Options,
 } from "./crypto-agility-v2.js";
+
+export { buildDependencyInventory } from "./dependency-inventory.js";
+export type {
+  DependencyCryptoAsset,
+  DependencyCryptoRecord,
+  DependencyInventory,
+  DependencyOccurrence,
+} from "./dependency-inventory.js";

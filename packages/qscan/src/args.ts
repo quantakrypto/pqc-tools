@@ -8,6 +8,7 @@
  * path. Unknown flags are a usage error.
  */
 
+import { parseArgs as parseNodeArgs } from "node:util";
 import {
   meetsThreshold,
   SEVERITY_ORDER,
@@ -261,9 +262,19 @@ export interface ParsedCryptoAgilityVerify extends AgilityBindingArgs {
   source: string;
 }
 
+export interface ParsedDependencies {
+  kind: "dependencies";
+  file?: string;
+  purls: string[];
+  cboms: string[];
+  approved: string[];
+  output?: string;
+}
+
 /** Result of {@link parseArgs}: either resolved options or a meta action. */
 export type ParsedArgs =
   | ParsedRun
+  | ParsedDependencies
   | ParsedHndlInit
   | ParsedCryptoAgilityEmit
   | ParsedCryptoAgilityValidate
@@ -314,6 +325,38 @@ export function defaultOptions(): QscanOptions {
 export const DEFAULT_CACHE_FILE = ".quantakrypto-cache.json";
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
+  if (argv[0] === "dependencies") {
+    if (argv.includes("--help") || argv.includes("-h")) return { kind: "help" };
+    if (argv.includes("--version") || argv.includes("-v")) return { kind: "version" };
+    try {
+      const { positionals, values } = parseNodeArgs({
+        args: argv.slice(1),
+        allowPositionals: true,
+        strict: true,
+        options: {
+          purl: { type: "string", multiple: true },
+          cbom: { type: "string", multiple: true },
+          opencbom: { type: "string", multiple: true },
+          output: { type: "string", short: "o" },
+        },
+      });
+      const purls = values.purl ?? [];
+      if (positionals.length > 1 || !!positionals[0] === !!purls.length)
+        throw new ArgError("dependencies requires one inventory file or one or more --purl values");
+      if ((values.cbom?.length ?? 0) > 100) throw new ArgError("at most 100 local CBOM files");
+      return {
+        kind: "dependencies",
+        file: positionals[0],
+        purls,
+        cboms: values.cbom ?? [],
+        approved: values.opencbom ?? [],
+        output: values.output,
+      };
+    } catch (err) {
+      throw new ArgError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   // Subcommand dispatch: `qscan hndl <sub> …`. Only `init` exists today. `--help`
   // / `--version` anywhere still short-circuit to the meta actions (handled by
   // the shared loop below), so `qscan hndl init --help` shows help.

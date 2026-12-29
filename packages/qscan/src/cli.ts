@@ -22,6 +22,7 @@ import type { ParsedArgs, QscanOptions } from "./args.js";
 import { resolveColor } from "./color.js";
 import { resolveConfig } from "./config.js";
 import { runDiff } from "./diff.js";
+import { runDependencies } from "./dependency-cli.js";
 import { HELP_TEXT, versionLine } from "./help.js";
 import {
   EXIT,
@@ -64,6 +65,23 @@ export async function main(argv: readonly string[]): Promise<number> {
   if (parsed.kind === "version") {
     process.stdout.write(`${versionLine()}\n`);
     return EXIT.OK;
+  }
+
+  if (parsed.kind === "dependencies") {
+    try {
+      const { report, complete } = await runDependencies(parsed);
+      if (!parsed.output) await writeStdout(report);
+      if (!complete) {
+        process.stderr.write(
+          "qscan: OpenCBOM lookup incomplete. The report retains local evidence and marks unknown packages.\n",
+        );
+        return EXIT.ERROR;
+      }
+      return EXIT.OK;
+    } catch (err) {
+      process.stderr.write("qscan: " + (err instanceof Error ? err.message : String(err)) + "\n");
+      return EXIT.ERROR;
+    }
   }
 
   // `qscan hndl init`: scaffold an hndl.yml from a seeding scan. Refuses to
