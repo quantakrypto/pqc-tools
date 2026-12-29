@@ -7,12 +7,12 @@
     "url": "https://github.com/quantakrypto/pqc-tools",
     "source": "github"
   },
-  "version": "0.5.2",
+  "version": "0.13.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@quantakrypto/mcp",
-      "version": "0.5.2",
+      "version": "0.13.0",
       "transport": {
         "type": "stdio"
       }
