@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "id": "company-key-wrappers",
+  "extensions": [".ts", ".js", ".py", ".go", ".cpp", ".java", ".rs"],
+  "scope": "source",
+  "rules": [
+    {
+      "id": "company-signing-wrapper",
+      "title": "Legacy signing wrapper",
+      "message": "Review this use of the company signing wrapper.",
+      "mode": "sequence",
+      "match": [
+        "companyKeys",
+        { "oneOf": [".", "?.", "::", "->"] },
+        { "oneOf": ["legacySign", "signLegacy"] },
+        "(",
+        { "identifier": true },
+        ")"
+      ],
+      "ignoreCase": true,
+      "category": "signature",
+      "severity": "medium",
+      "confidence": "medium",
+      "hndl": false,
+      "remediation": "Use the approved signing provider."
+    }
+  ]
+}
