@@ -8,6 +8,11 @@
  * to the original stub file.
  */
 export * from "./types.js";
+export type {
+  DetectorPlugin,
+  DetectorPluginMatch,
+  DetectorPluginRule,
+} from "./trusted-detectors.js";
 export {
   parseDetectorPack,
   compileDetectorPacks,

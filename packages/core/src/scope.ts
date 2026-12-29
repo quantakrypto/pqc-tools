@@ -1,4 +1,5 @@
 import { hashContent, rulesetFingerprint } from "./cache.js";
+import { pluginFingerprint } from "./trusted-detectors.js";
 import { defaultRegistry } from "./registry.js";
 import { DEFAULT_MAX_FILE_SIZE } from "./walk.js";
 import type { ScanOptions, ScanScope } from "./types.js";
@@ -12,6 +13,9 @@ export function scanScope(options: ScanOptions): ScanScope {
         config: options.config !== false,
         deps: options.dependencies !== false,
       }),
+      ...(options.detectorPlugins?.length
+        ? { plugins: pluginFingerprint(options.detectorPlugins) }
+        : {}),
       ...(options.detectorPacks?.length ? { detectorPacks: options.detectorPacks } : {}),
       include: [...new Set(options.include)].sort(),
       exclude: [...new Set(options.exclude)].sort(),

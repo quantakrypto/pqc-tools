@@ -65,7 +65,9 @@ interface ScanOptions {
   maxFileSize?: number;         // bytes; default 2 MiB (manifests are exempt)
   scanMinified?: boolean;       // scan minified/generated files (default false: skip them)
   files?: string[];             // explicit relative file list (incremental scans)
-  detectors?: Detector[];       // override/extend the built-in detector set
+  detectors?: Detector[];       // replace the active set
+  detectorPacks?: DetectorPack[]; // additive portable JSON rules
+  detectorPlugins?: readonly DetectorPlugin[]; // additive trusted callbacks
   onFile?: (file: string) => void; // progress callback (relative POSIX path)
 }
 ```
@@ -175,15 +177,25 @@ const result = await scan({ root: ".", detectors: registry.all() });
 `DetectorRegistry` exposes `register(d)`, `get(id)`, `has(id)`, `all()` and
 `clone()`. Ids must be unique (duplicate registration throws).
 
-> **Public plugin surface vs. internal helpers.** The stable, frozen way to add a
-> detector from *outside* this package is the `Detector` interface plus the
-> `scan({ detectors })` / `DetectorRegistry` hook shown above — build your rule
-> metadata with the public `RuleMeta` type and return `Finding[]`. The lexical
-> conveniences the in-repo detectors use (`findingFromRule`, `eachMatch`, the
-> comment maskers, `hasExtension`, …) are **internal** and intentionally *not*
-> part of the frozen API: they churn with the scanner internals. The step-by-step
-> guide below is for **in-repo contributors** (it edits `registry.ts`,
-> `detect-utils.ts`, `comments.ts`), who can import those helpers directly.
+#### Registering trusted parser plugins
+
+For portable rules, use [JSON detector packs](../../docs/roadmap-features/08-detectors.md). When a rule needs a syntax tree or application-specific data, pass `detectorPlugins` directly from an application you control. The [TypeScript parser example](../../examples/detectors/typescript.mjs) detects named re-exports from one legacy provider, including aliases, while skipping type-only exports and comments.
+
+```js
+import { scan } from "@quantakrypto/core";
+import { runQscan } from "@quantakrypto/qscan";
+import { legacyExports } from "./examples/detectors/typescript.mjs";
+
+const detectorPlugins = [legacyExports];
+const result = await scan({ root: "src", detectorPlugins });
+const cliResult = await runQscan({ path: "src", format: "json" }, { detectorPlugins });
+```
+
+A `DetectorPlugin` declares `id`, `revision`, `scope`, `extensions`, `rules` and a synchronous `find({file, content})` method. Return an iterable of `{ruleId, index, matchLength?}` entries. Each index is a zero-based UTF-16 offset in the original content. Lengths use the same units and default to one. qScan validates the catalog and spans, supplies the file and line coordinates, omits matched text and applies ordinary suppression and threshold rules. The limit is 4,096 matches per plugin per file. Use unique IDs across built-ins, packs and plugins.
+
+Callbacks run with the host process's full privileges and access to source text. Register only trusted code and keep callbacks deterministic. The CLI, editor, Action and repository configuration never discover callback modules. `scanParallel` uses the in-process path for callbacks. Plain JSON packs remain worker-compatible. Change `revision` whenever implementation, parser configuration or external data changes. The scanner includes it and the rule definitions in cache and comparison settings. It cannot infer changes inside a closure.
+
+The lower-level `Detector` interface and `DetectorRegistry` can still supply an entire custom detector set returning `Finding[]`. Internal lexical helpers may change between releases. The guide below covers in-repository development.
 
 #### Adding a detector / language (in-repo contributors)
 

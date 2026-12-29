@@ -61,26 +61,23 @@ function choice<T extends string>(value: unknown, values: readonly T[], field: s
   if (!values.includes(value as T)) throw new Error(`Invalid detector pack ${field}`);
   return value as T;
 }
-function parseRule(value: unknown): DetectorPackRule {
-  const rule = object(value, [
-    "id",
-    "title",
-    "message",
-    "severity",
-    "category",
-    "confidence",
-    "algorithm",
-    "hndl",
-    "remediation",
-    "match",
-    "mode",
-    "ignoreCase",
-  ]);
-  if (
-    typeof rule.hndl !== "boolean" ||
-    (rule.ignoreCase !== undefined && typeof rule.ignoreCase !== "boolean")
-  )
-    throw new Error("Expected boolean hndl and optional boolean ignoreCase");
+const metadataFields = [
+  "id",
+  "title",
+  "message",
+  "severity",
+  "category",
+  "confidence",
+  "algorithm",
+  "hndl",
+  "remediation",
+];
+export function parsePluginRule(value: unknown): RuleMeta {
+  const rule = object(value, metadataFields);
+  return parseMetadata(rule);
+}
+function parseMetadata(rule: Record<string, unknown>): RuleMeta {
+  if (typeof rule.hndl !== "boolean") throw new Error("Expected boolean hndl");
   return {
     id: id(rule.id),
     title: text(rule.title, "title", 120),
@@ -116,16 +113,26 @@ function parseRule(value: unknown): DetectorPackRule {
     ...(rule.remediation !== undefined
       ? { remediation: text(rule.remediation, "remediation") }
       : {}),
+  };
+}
+function parseRule(value: unknown): DetectorPackRule {
+  const rule = object(value, [...metadataFields, "match", "mode", "ignoreCase"]);
+  if (rule.ignoreCase !== undefined && typeof rule.ignoreCase !== "boolean")
+    throw new Error("Expected boolean ignoreCase");
+  return {
+    ...parseMetadata(rule),
     match: text(rule.match, "match", 128),
     mode: choice(rule.mode, ["literal", "token", "call"], "mode"),
     ignoreCase: rule.ignoreCase === true,
   };
 }
 
-/** Validate unknown JSON, projecting it onto a stable, structured-cloneable shape. */
-export function parseDetectorPack(value: unknown): DetectorPack {
-  const pack = object(value, ["version", "id", "scope", "extensions", "rules"]);
-  if (pack.version !== 1) throw new Error("Unsupported detector pack version");
+export function parsePluginHeader(pack: {
+  id?: unknown;
+  scope?: unknown;
+  extensions?: unknown;
+  rules?: unknown;
+}): Pick<DetectorPack, "id" | "extensions" | "scope"> {
   if (!Array.isArray(pack.extensions) || !pack.extensions.length || pack.extensions.length > 32)
     throw new Error("Expected 1 to 32 detector pack extensions");
   if (!Array.isArray(pack.rules) || !pack.rules.length || pack.rules.length > maxRules)
@@ -135,14 +142,24 @@ export function parseDetectorPack(value: unknown): DetectorPack {
       throw new Error("Invalid detector pack extension");
     return ext;
   });
-  const rules = pack.rules.map(parseRule);
+  return {
+    id: id(pack.id),
+    scope: choice(pack.scope, ["source", "config"], "scope"),
+    extensions,
+  };
+}
+
+/** Validate unknown JSON, projecting it onto a stable, structured-cloneable shape. */
+export function parseDetectorPack(value: unknown): DetectorPack {
+  const pack = object(value, ["version", "id", "scope", "extensions", "rules"]);
+  if (pack.version !== 1) throw new Error("Unsupported detector pack version");
+  const header = parsePluginHeader(pack);
+  const rules = (pack.rules as unknown[]).map(parseRule);
   if (new Set(rules.map((rule) => rule.id)).size !== rules.length)
     throw new Error("Duplicate detector pack rule id");
   return {
     version: 1,
-    id: id(pack.id),
-    scope: choice(pack.scope, ["source", "config"], "scope"),
-    extensions,
+    ...header,
     rules,
   };
 }
@@ -164,13 +181,7 @@ function matches(line: string, needle: string, mode: DetectorPackRule["mode"], f
   return -1;
 }
 
-/** Compile additive packs, rejecting all catalog collisions before any file is scanned. */
-export function compileDetectorPacks(
-  packs: readonly DetectorPack[],
-  other: readonly Detector[] = [],
-): Detector[] {
-  if (!packs.length) return [];
-  if (packs.length > 16) throw new Error("At most 16 detector packs may be loaded");
+export function pluginCatalog(other: readonly Detector[]) {
   const existing = [...defaultRegistry.all(), ...other];
   const ids = new Set(existing.map((d) => d.id));
   const rules = new Set([
@@ -182,6 +193,17 @@ export function compileDetectorPacks(
     "provenance-repo-unresolved",
     ...existing.flatMap((d) => d.rules?.map((r) => r.id) ?? []),
   ]);
+  return { ids, rules };
+}
+
+/** Compile additive packs, rejecting all catalog collisions before any file is scanned. */
+export function compileDetectorPacks(
+  packs: readonly DetectorPack[],
+  other: readonly Detector[] = [],
+): Detector[] {
+  if (!packs.length) return [];
+  if (packs.length > 16) throw new Error("At most 16 detector packs may be loaded");
+  const { ids, rules } = pluginCatalog(other);
   let total = 0;
   return packs.map((input) => {
     const pack = parseDetectorPack(input);

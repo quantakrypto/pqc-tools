@@ -255,6 +255,8 @@ export interface ScanOptions {
   detectors?: Detector[];
   /** Additive, data-only custom detectors. Safe to send to scan workers. */
   detectorPacks?: import("./plugins.js").DetectorPack[];
+  /** Trusted callbacks registered by the caller. Never discovered or loaded from a scanned tree. */
+  detectorPlugins?: readonly import("./trusted-detectors.js").DetectorPlugin[];
   /**
    * Rule ids to suppress. Any finding whose `ruleId` is listed here is dropped
    * after detection. Serializable (a plain string array), so it is honoured on

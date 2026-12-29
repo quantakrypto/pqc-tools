@@ -9,6 +9,7 @@
  * detector set comes from {@link defaultRegistry} unless overridden via
  * `options.detectors`.
  */
+import { compileTrustedDetectors, pluginFingerprint } from "./trusted-detectors.js";
 import { compileDetectorPacks } from "./plugins.js";
 import { emptySkips, scanCoverage } from "./coverage.js";
 import type { ScanSkips } from "./types.js";
@@ -135,7 +136,12 @@ export async function scanWithFiles(
     config: options.config !== false,
   };
   const scanMinified = options.scanMinified === true;
-  const custom = compileDetectorPacks(options.detectorPacks ?? [], options.detectors);
+  const packs = compileDetectorPacks(options.detectorPacks ?? [], options.detectors);
+  const trusted = compileTrustedDetectors(options.detectorPlugins ?? [], [
+    ...(options.detectors ?? []),
+    ...packs,
+  ]);
+  const custom = [...packs, ...trusted];
   const dets = [...resolveDetectors(options), ...custom];
 
   // Resolve whether the root is a file so we can rebuild absolute paths to read.
@@ -157,7 +163,8 @@ export async function scanWithFiles(
   const cacheFile = options.cacheFile;
   const ruleset = cacheFile
     ? rulesetFingerprint(dets, options.disabledRules, scopes) +
-      (custom.length ? hashContent(JSON.stringify(options.detectorPacks)) : "")
+      (packs.length ? hashContent(JSON.stringify(options.detectorPacks)) : "") +
+      (options.detectorPlugins?.length ? pluginFingerprint(options.detectorPlugins) : "")
     : "";
   const cache = cacheFile ? await loadCache(cacheFile, ruleset) : null;
   // A full scan starts with an empty next-cache so files that vanished are

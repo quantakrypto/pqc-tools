@@ -152,7 +152,12 @@ export async function scanParallel(options: ParallelScanOptions): Promise<ScanRe
   // Single-file roots, the override-detectors path, and the scan cache always
   // run serially: detectors may not be structured-cloneable across the worker
   // boundary, and the cache read/write is owned by the in-process `scan()`.
-  if (rootStat.isFile() || options.detectors || options.cacheFile) {
+  if (
+    rootStat.isFile() ||
+    options.detectors ||
+    options.detectorPlugins?.length ||
+    options.cacheFile
+  ) {
     return scan(options);
   }
 
