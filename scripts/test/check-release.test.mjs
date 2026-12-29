@@ -21,6 +21,10 @@ test("rejects stale package versions, internal pins and workspace lock entries",
   fails("package-lock.json", (lock) => (lock.packages[""].version = "0.0.0"));
   fails("packages/action/package.json", (pkg) => (pkg.private = false));
   fails("packages/core/package.json", (pkg) => (pkg.private = true));
+  fails(
+    "packages/qscan/package.json",
+    (pkg) => (pkg.repository.url = "https://example.invalid/fork"),
+  );
   for (const dir of ["core", "action", "agent", "mcp", "sieve", "qprobe", "qscan"]) {
     fails("packages/" + dir + "/package.json", (pkg) => (pkg.version = "0.0.0"));
     fails("package-lock.json", (lock) => (lock.packages["packages/" + dir].version = "0.0.0"));

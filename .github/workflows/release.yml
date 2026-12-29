@@ -1,18 +1,6 @@
-# Release — build, test, and publish @quantakrypto/* to npm with provenance.
-#
-# Publishing is wired up but still gated so it can't fire by accident:
-#   * it runs on a published GitHub Release, or a manual workflow_dispatch with
-#     confirm = "publish" (any other dispatch value is a dry run), and
-#   * every publish step requires the NPM_TOKEN secret — without it the job
-#     fails loudly instead of half-publishing.
-#
-# To enable publishing:
-#   1. Add the NPM_TOKEN repository secret (an npm automation token).
-#   2. Bump the package versions, then either publish a GitHub Release or run
-#      this workflow manually with confirm = "publish".
-# The @quantakrypto/action package is distributed as a GitHub Action via
-# `uses: quantakrypto/pqc-tools/packages/action@v1` (its dist/ is committed and
-# kept fresh by the `action dist is fresh` CI gate). It is private on npm.
+# npm trusted publishing uses the GitHub Actions identity of release.yml.
+# Configure each public package as described in docs/SUPPLY-CHAIN.md.
+# The private Action ships via GitHub and has its own tag update job.
 name: Release
 
 on:
@@ -41,7 +29,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
       - name: Verify the release tag and all package versions
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -66,12 +54,15 @@ jobs:
           fi
 
   publish:
-    name: Publish to npm (provenance)
+    name: Publish to npm (trusted publishing with OIDC)
     needs: build-test
     runs-on: ubuntu-latest
     permissions:
-      contents: write # move the moving v1 Action tag to the released commit
-      id-token: write # provenance attestation (Sigstore OIDC)
+      contents: read
+      id-token: write # npm trusted publishing and Sigstore provenance
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+      NPM_CONFIG_USERCONFIG: /dev/null
     # Publish on a published GitHub Release, or a manual run confirmed with "publish".
     if: ${{ github.event_name == 'release' || github.event.inputs.confirm == 'publish' }}
     steps:
@@ -81,31 +72,15 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-          registry-url: "https://registry.npmjs.org"
-      - run: npm ci
+          package-manager-cache: false
+      - name: Check the npm CLI and GitHub OIDC environment
+        run: node scripts/check-npm-publisher.mjs
+      - run: npm ci --ignore-scripts
       - run: npm run build
 
-      # Guard: do nothing destructive unless the token is actually configured.
-      - name: Check NPM_TOKEN is present
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "${NPM_TOKEN}" ]; then
-            echo "::error::NPM_TOKEN secret is not set. Publishing is deferred (ROADMAP §5)."
-            exit 1
-          fi
-
-      # Publish every non-private workspace, skipping any version already on npm
-      # so re-running on an unchanged tree is a clean no-op instead of an
-      # "cannot publish over existing version" failure. --provenance produces a
-      # signed Sigstore attestation via the id-token OIDC token, shown on npm.
-      #
-      # NOTE: @quantakrypto/action is marked "private" and is skipped here — it
-      # ships as a GitHub Action via `uses: quantakrypto/pqc-tools/packages/action@v1`
-      # (dist committed + kept fresh by the "action dist is fresh" CI gate), not npm.
+      # Each workspace exchanges its own GitHub identity for npm authorization.
+      # Publish dependencies first and preserve completed work across retries.
       - name: Publish to npm (skip versions already published)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           count=0
@@ -143,21 +118,19 @@ jobs:
             done
           done
 
-      # Keep EVERY moving major-version Action tag pointing at the just-released
-      # commit so no `uses: quantakrypto/pqc-tools/packages/action@vN` serves a
-      # stale, pre-security-fix bundle (2026-07-15 supply-chain audit). Runs only on
-      # a real published Release, not a manual dry-run/publish dispatch.
-      #
-      # This moved v1 only, hardcoded. A short-lived v2 was cut for the `checks`
-      # input and the 0.10.0 release left it a commit behind v1 - while v2 was
-      # the tag the platform's generated workflows pinned, so the tag consumers
-      # actually used was the stale one. v2 has since been deleted (`checks`
-      # defaults to `scan`, so it was never a breaking change and never earned a
-      # new major), leaving v1 as the only moving tag. Discovering the tags
-      # rather than listing them is what keeps a real future v3 from repeating
-      # this, and costs nothing while v1 is the only one.
+  move-action-tags:
+    name: Update major Action tags
+    needs: publish
+    if: ${{ github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only moving major tags follow a release. Keep the version tag immutable.
       - name: Move the major-version Action tags to this release
-        if: ${{ github.event_name == 'release' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -177,7 +150,7 @@ jobs:
           done
 
   mirror:
-    needs: publish
+    needs: move-action-tags
     if: ${{ github.event_name == 'release' }}
     permissions:
       contents: read
@@ -185,7 +158,7 @@ jobs:
     uses: ./.github/workflows/github-packages.yml
 
   registry:
-    needs: publish
+    needs: move-action-tags
     if: ${{ github.event_name == 'release' }}
     permissions:
       contents: read

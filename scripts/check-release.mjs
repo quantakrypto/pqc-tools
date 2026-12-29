@@ -27,6 +27,12 @@ export function checkRelease(tag, load = read) {
     const label = "package-lock.json " + path;
     check(file + " name", pkg.name, "@quantakrypto/" + dir);
     check(file + " publication", Boolean(pkg.private), dir === "action");
+    if (!pkg.private)
+      check(
+        file + " repository.url",
+        pkg.repository?.url,
+        "git+https://github.com/quantakrypto/pqc-tools.git",
+      );
     check(file, pkg.version);
     check(label, entry?.version);
     check(label + " name", entry.name, pkg.name);
