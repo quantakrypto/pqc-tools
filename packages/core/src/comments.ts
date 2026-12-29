@@ -362,3 +362,21 @@ export function stripStringLiteralFindings(
     return !offsetInSpans(spans, offset);
   });
 }
+
+/**
+ * Check the start of a binding or a call in the original source. Filtering
+ * findings alone cannot undo an alias learned from a comment or an example
+ * string. Keep the span walks lazy for files with no candidate tokens.
+ */
+export function codePosition(file: string, content: string): (offset: number) => boolean {
+  const style = commentStyleForFile(file);
+  const raw = /\.go$/i.test(file);
+  let comments: [number, number][] | undefined;
+  let strings: [number, number][] | undefined;
+  return (offset) => {
+    if (!style) return true;
+    comments ??= commentSpans(content, style, raw);
+    strings ??= stringSpans(content, style, raw);
+    return !offsetInSpans(comments, offset) && !offsetInSpans(strings, offset);
+  };
+}

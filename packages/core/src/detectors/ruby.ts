@@ -9,11 +9,12 @@
  * HNDL: RSA (keygen/encryption) and (EC)DH key agreement are harvest-now-
  * decrypt-later exposed (hndl:true); DSA / Ed25519 signatures are hndl:false but
  * forgeable. `OpenSSL::PKey::EC` is ambiguous (feeds ECDSA + ECDH), so it is
- * classified conservatively as key-exchange-capable (hndl:true), like the other
- * EC keygen rules; `OpenSSL::PKey.read` loads a key of unknown type and is
+ * classified conservatively as key-exchange-capable (hndl:true) unless the
+ * bound key is only seen signing or verifying; `OpenSSL::PKey.read` loads a key of unknown type and is
  * likewise treated conservatively.
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
+import { codePosition } from "../comments.js";
 import { RUBY_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION } from "../cwe.js";
 
@@ -62,6 +63,19 @@ const RULE_RB_EC: RuleMeta = {
     "Generates a classical EC key pair (Ruby/OpenSSL). EC keys feed BOTH ECDSA signatures and ECDH key agreement; the ECDH path is harvest-now-decrypt-later exposed.",
   remediation:
     "For key agreement: hybrid X25519MLKEM768 (ML-KEM-768). For signatures: ML-DSA-65 (FIPS 204).",
+};
+const RULE_RB_ECDSA: RuleMeta = {
+  id: "ruby-ecdsa",
+  title: "Ruby ECDSA signature",
+  description: "OpenSSL::PKey::EC signing or verification",
+  category: "signature",
+  severity: "high",
+  confidence: "medium",
+  algorithm: "ECDSA",
+  hndl: false,
+  cwe: CWE_BROKEN_CRYPTO,
+  message: "Uses an OpenSSL EC key for classical ECDSA signing or verification.",
+  remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)",
 };
 const RULE_RB_DSA: RuleMeta = {
   id: "ruby-dsa",
@@ -184,6 +198,41 @@ const RULE_RB_TLS_VERIFY_NONE: RuleMeta = {
   remediation: "Use OpenSSL::SSL::VERIFY_PEER and verify the certificate chain.",
 };
 
+// Follow direct assignments only. Instance variables survive method changes
+// in a class. Reassignments and new scopes invalidate previous bindings.
+function ecSignatures(content: string, isCode: (index: number) => boolean) {
+  const locals = new Map<string, number>();
+  const fields = new Map<string, number>();
+  const signing = new Set<number>();
+  const agreement = new Set<number>();
+  const calls: RegExpExecArray[] = [];
+  const tokens =
+    /\b(class|module|def)\s+|(?<![\w@.$])(@?[a-z_]\w*)\s*(?:=(?![=>~])\s*(OpenSSL::PKey::EC\.(?:new|generate)\s*\()?|\.\s*(sign|verify|derive|dh_compute_key)\s*\()/g;
+  for (const m of content.matchAll(tokens)) {
+    if (!isCode(m.index)) continue;
+    const [, scope, name, constructor, method] = m;
+    if (scope) {
+      locals.clear();
+      if (scope !== "def") fields.clear();
+      continue;
+    }
+    const bindings = name.startsWith("@") ? fields : locals;
+    if (!method) {
+      if (constructor) bindings.set(name, m.index + m[0].length - constructor.length);
+      else bindings.delete(name);
+      continue;
+    }
+    const key = bindings.get(name);
+    if (key === undefined) continue;
+    if (method === "sign" || method === "verify") {
+      signing.add(key);
+      calls.push(m);
+    } else agreement.add(key);
+  }
+  for (const key of agreement) signing.delete(key);
+  return { signing, calls };
+}
+
 /** Detects classical asymmetric crypto in Ruby (OpenSSL::PKey). */
 export const rubyDetector: Detector = {
   id: "ruby-crypto",
@@ -193,6 +242,7 @@ export const rubyDetector: Detector = {
   rules: [
     RULE_RB_RSA,
     RULE_RB_EC,
+    RULE_RB_ECDSA,
     RULE_RB_DSA,
     RULE_RB_DH,
     RULE_RB_RSA_CRYPT,
@@ -213,7 +263,27 @@ export const rubyDetector: Detector = {
         ),
       );
     add(RE_RB_RSA, RULE_RB_RSA);
-    add(RE_RB_EC, RULE_RB_EC);
+    if (content.includes("OpenSSL::PKey::EC.")) {
+      const isCode = codePosition(file, content);
+      const { signing, calls } = ecSignatures(content, isCode);
+      eachMatch(RE_RB_EC, content, (m) => {
+        if (!isCode(m.index)) return;
+        const rule = signing.has(m.index) ? RULE_RB_ECDSA : RULE_RB_EC;
+        findings.push(
+          findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
+        );
+      });
+      for (const m of calls) {
+        findings.push(
+          findingFromRule(RULE_RB_ECDSA, {
+            file,
+            content,
+            index: m.index,
+            matchLength: m[0].length,
+          }),
+        );
+      }
+    }
     add(RE_RB_DSA, RULE_RB_DSA);
     add(RE_RB_DH, RULE_RB_DH);
     add(RE_RB_RSA_CRYPT, RULE_RB_RSA_CRYPT);

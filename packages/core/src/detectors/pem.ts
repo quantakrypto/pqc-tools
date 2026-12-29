@@ -232,6 +232,8 @@ function hasBase64Body(content: string, from: number): boolean {
   const window = content.slice(from, from + 800);
   if (/^[ \t]*[A-Za-z0-9+/]{24,}={0,2}[ \t]*$/m.test(window)) return true;
   if (/\\n[A-Za-z0-9+/]{24,}/.test(window)) return true;
+  // C headers often split escaped PEM lines across adjacent string literals.
+  if (/^\\n"\s*"[A-Za-z0-9+/]{24,}/.test(window)) return true;
   const end = window.search(/-----END [A-Z0-9 ]+-----/);
   return end >= 0 && !window.slice(0, end).includes('"');
 }

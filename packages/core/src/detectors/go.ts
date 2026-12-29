@@ -22,6 +22,7 @@
  * package, so the two are classified precisely rather than conservatively merged.
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
+import { codePosition } from "../comments.js";
 import { GO_EXTENSIONS, eachMatch, findingFromRule, hasExtension } from "../detect-utils.js";
 import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cwe.js";
 
@@ -29,29 +30,8 @@ import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cw
 /* Precompiled regexes (module scope)                                         */
 /* -------------------------------------------------------------------------- */
 
-const RE_GO_RSA_KEYGEN = /\brsa\.GenerateKey\s*\(|\brsa\.GenerateMultiPrimeKey\s*\(/g;
-const RE_GO_RSA_ENCRYPT = /\brsa\.EncryptOAEP\s*\(|\brsa\.EncryptPKCS1v15\s*\(/g;
-const RE_GO_RSA_SIGN = /\brsa\.SignPKCS1v15\s*\(|\brsa\.SignPSS\s*\(/g;
-const RE_GO_ECDSA = /\becdsa\.GenerateKey\s*\(|\becdsa\.SignASN1\s*\(|\becdsa\.Sign\s*\(/g;
-const RE_GO_ECDH = /\becdh\.(?:P256|P384|P521)\s*\(/g;
-// X25519 gets its own family (algorithm "X25519", lower severity) to match how
-// every other pack classifies it — Go was the lone site reporting it as ECDH/high
-// (audit F9). Still key-exchange + hndl:true.
-const RE_GO_X25519 = /\becdh\.X25519\s*\(/g;
-const RE_GO_ED25519 = /\bed25519\.GenerateKey\s*\(|\bed25519\.Sign\s*\(/g;
-const RE_GO_DSA = /\bdsa\.GenerateKey\s*\(|\bdsa\.GenerateParameters\s*\(/g;
-// Verify / decrypt call sites — the inverse operations the Sign/Encrypt/
-// GenerateKey rules above miss today (audit F4/F6). Deliberately disjoint from
-// those rules to avoid double-counting: DecryptOAEP≠EncryptOAEP, Verify*≠Sign*.
-const RE_GO_RSA_DECRYPT = /\brsa\.DecryptOAEP\s*\(/g;
-const RE_GO_RSA_VERIFY = /\brsa\.VerifyPKCS1v15\s*\(|\brsa\.VerifyPSS\s*\(/g;
-const RE_GO_ECDSA_VERIFY = /\becdsa\.Verify(?:ASN1)?\s*\(/g;
-const RE_GO_ED25519_VERIFY = /\bed25519\.Verify\s*\(/g;
-// Classic pre-1.20 elliptic-curve key agreement (crypto/elliptic), superseded by
-// crypto/ecdh but still widespread. GenerateKey + ScalarMult are the low-level
-// ECDH building blocks the crypto/ecdh rule does not see. `.ScalarMult(` is an
-// unqualified method call, so this rule carries medium confidence.
-const RE_GO_ECDH_CLASSIC = /\belliptic\.GenerateKey\s*\(|\.ScalarMult\s*\(/g;
+// Classic pre-1.20 elliptic-curve key agreement also appears as a method call.
+const RE_GO_SCALAR = /\.ScalarMult\s*\(/g;
 // Go TLS misconfiguration (crypto/tls). Mirrors the JS tlsDetector: disabled
 // certificate verification and a legacy TLS/SSL version floor.
 const RE_GO_TLS_SKIP_VERIFY = /InsecureSkipVerify:\s*true/g;
@@ -174,7 +154,7 @@ const RULE_GO_DSA: RuleMeta = {
 const RULE_GO_RSA_DECRYPT: RuleMeta = {
   id: "go-rsa-decrypt",
   title: "Go RSA public-key decryption",
-  description: "crypto/rsa DecryptOAEP",
+  description: "crypto/rsa DecryptOAEP / DecryptPKCS1v15",
   category: "kem",
   severity: "high",
   confidence: "high",
@@ -298,6 +278,101 @@ const RULE_GO_X509_PARSE: RuleMeta = {
     "Inventory the key/cert types handled here; plan PQC (ML-DSA) certificate + key migration.",
 };
 
+const RULE_GO_X448: RuleMeta = {
+  ...RULE_GO_X25519,
+  id: "go-x448",
+  title: "Go X448 key agreement",
+  description: "CIRCL dh/x448 key generation or agreement",
+  algorithm: "X448",
+  message: "CIRCL X448 key agreement is exposed to harvest-now-decrypt-later.",
+};
+const RULE_GO_SECP: RuleMeta = {
+  ...RULE_GO_ECDH_CLASSIC,
+  id: "go-secp256k1",
+  title: "Go secp256k1 key generation",
+  description: "Decred secp256k1 private key generation",
+  message: "A secp256k1 private key can be used for ECDSA signatures or ECDH key agreement.",
+};
+
+// Resolve qualified and dot-imported calls through the same allowlist. Retain
+// the conventional standard library names in incomplete snippets, but let an
+// explicit import (even an unrelated one) take precedence.
+const GO_CALLS = new Map<string, Record<string, RuleMeta>>([
+  [
+    "crypto/rsa",
+    {
+      GenerateKey: RULE_GO_RSA_KEYGEN,
+      GenerateMultiPrimeKey: RULE_GO_RSA_KEYGEN,
+      EncryptOAEP: RULE_GO_RSA_ENCRYPT,
+      EncryptPKCS1v15: RULE_GO_RSA_ENCRYPT,
+      SignPKCS1v15: RULE_GO_RSA_SIGN,
+      SignPSS: RULE_GO_RSA_SIGN,
+      DecryptOAEP: RULE_GO_RSA_DECRYPT,
+      DecryptPKCS1v15: RULE_GO_RSA_DECRYPT,
+      VerifyPKCS1v15: RULE_GO_RSA_VERIFY,
+      VerifyPSS: RULE_GO_RSA_VERIFY,
+    },
+  ],
+  [
+    "crypto/ecdsa",
+    {
+      GenerateKey: RULE_GO_ECDSA,
+      Sign: RULE_GO_ECDSA,
+      SignASN1: RULE_GO_ECDSA,
+      Verify: RULE_GO_ECDSA_VERIFY,
+      VerifyASN1: RULE_GO_ECDSA_VERIFY,
+    },
+  ],
+  [
+    "crypto/ed25519",
+    { GenerateKey: RULE_GO_ED25519, Sign: RULE_GO_ED25519, Verify: RULE_GO_ED25519_VERIFY },
+  ],
+  ["crypto/dsa", { GenerateKey: RULE_GO_DSA, GenerateParameters: RULE_GO_DSA }],
+  [
+    "crypto/ecdh",
+    { P256: RULE_GO_ECDH, P384: RULE_GO_ECDH, P521: RULE_GO_ECDH, X25519: RULE_GO_X25519 },
+  ],
+  ["crypto/elliptic", { GenerateKey: RULE_GO_ECDH_CLASSIC }],
+  ["github.com/cloudflare/circl/dh/x448", { KeyGen: RULE_GO_X448, Shared: RULE_GO_X448 }],
+  [
+    "github.com/decred/dcrd/dcrec/secp256k1/v4",
+    { GeneratePrivateKey: RULE_GO_SECP, GeneratePrivateKeyFromRand: RULE_GO_SECP },
+  ],
+]);
+function goBindings(content: string, isCode: (index: number) => boolean) {
+  const imports = new Map<string, string>();
+  const bare = new Map<string, RuleMeta | undefined>();
+  for (const block of content.matchAll(/\bimport\b\s*(?:\(([^)]{0,16384})\)|([^\r\n]+))/g)) {
+    if (!isCode(block.index)) continue;
+    const specs = block[1] ?? block[2];
+    const base = block.index + block[0].length - specs.length - (block[1] !== undefined ? 1 : 0);
+    for (const spec of specs.matchAll(
+      /(?:^|[;\n])[ \t]*((?:\.|[a-zA-Z_]\w*)?[ \t]*"([^"\r\n]+)")/g,
+    )) {
+      const path = spec[2];
+      const alias = spec[1].slice(0, spec[1].indexOf('"')).trim();
+      const start = base + spec.index + spec[0].length - spec[1].length;
+      // For default imports the quoted path itself is a string. Check the
+      // preceding separator so a path inside a block comment stays inactive.
+      if (!isCode(alias ? start : start - 1)) continue;
+      const name = path
+        .replace(/\/v\d+$/, "")
+        .split("/")
+        .pop()!;
+      if (alias && path === "crypto/" + name && !imports.has(name)) imports.set(name, "");
+      if (alias === "_") continue;
+      if (alias === ".") {
+        for (const [method, rule] of Object.entries(GO_CALLS.get(path) ?? {})) {
+          bare.set(method, bare.has(method) ? undefined : rule);
+        }
+      } else {
+        imports.set(alias || name, path);
+      }
+    }
+  }
+  return { imports, bare };
+}
+
 /** Detects classical asymmetric crypto in Go source (crypto/* standard library). */
 export const goDetector: Detector = {
   id: "go-crypto",
@@ -311,6 +386,8 @@ export const goDetector: Detector = {
     RULE_GO_ECDSA,
     RULE_GO_ECDH,
     RULE_GO_X25519,
+    RULE_GO_X448,
+    RULE_GO_SECP,
     RULE_GO_ED25519,
     RULE_GO_DSA,
     RULE_GO_RSA_DECRYPT,
@@ -326,26 +403,34 @@ export const goDetector: Detector = {
   appliesTo: (f) => hasExtension(f, GO_EXTENSIONS),
   detect({ file, content }): Finding[] {
     const findings: Finding[] = [];
+    const isCode = codePosition(file, content);
     const add = (re: RegExp, rule: RuleMeta) =>
-      eachMatch(re, content, (m) =>
-        findings.push(
-          findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
-        ),
+      eachMatch(
+        re,
+        content,
+        (m) =>
+          isCode(m.index) &&
+          findings.push(
+            findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
+          ),
       );
 
-    add(RE_GO_RSA_KEYGEN, RULE_GO_RSA_KEYGEN);
-    add(RE_GO_RSA_ENCRYPT, RULE_GO_RSA_ENCRYPT);
-    add(RE_GO_RSA_SIGN, RULE_GO_RSA_SIGN);
-    add(RE_GO_ECDSA, RULE_GO_ECDSA);
-    add(RE_GO_ECDH, RULE_GO_ECDH);
-    add(RE_GO_X25519, RULE_GO_X25519);
-    add(RE_GO_ED25519, RULE_GO_ED25519);
-    add(RE_GO_DSA, RULE_GO_DSA);
-    add(RE_GO_RSA_DECRYPT, RULE_GO_RSA_DECRYPT);
-    add(RE_GO_RSA_VERIFY, RULE_GO_RSA_VERIFY);
-    add(RE_GO_ECDSA_VERIFY, RULE_GO_ECDSA_VERIFY);
-    add(RE_GO_ED25519_VERIFY, RULE_GO_ED25519_VERIFY);
-    add(RE_GO_ECDH_CLASSIC, RULE_GO_ECDH_CLASSIC);
+    const { imports, bare } = goBindings(content, isCode);
+    eachMatch(
+      /(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?([A-Z]\w*)\s*\(/g,
+      content,
+      (m) => {
+        const [, name, method] = m;
+        const rule = name
+          ? GO_CALLS.get(imports.get(name) ?? "crypto/" + name)?.[method]
+          : bare.get(method);
+        if (!rule || !isCode(m.index)) return;
+        findings.push(
+          findingFromRule(rule, { file, content, index: m.index, matchLength: m[0].length }),
+        );
+      },
+    );
+    add(RE_GO_SCALAR, RULE_GO_ECDH_CLASSIC);
     add(RE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_SKIP_VERIFY);
     add(RE_GO_TLS_LEGACY_VERSION, RULE_GO_TLS_LEGACY_VERSION);
     add(RE_GO_X509_PARSE, RULE_GO_X509_PARSE);

@@ -266,25 +266,25 @@ async function loadLabels(): Promise<Labels> {
  * the build but the expected (documented) false negatives do not. Update when the
  * corpus or detectors change, per docs/validation/recall-benchmark.md.
  */
-const RECALL_FLOOR = 0.78; // measured 0.847; floor sits just below so real regressions fail.
+const RECALL_FLOOR = 0.95; // measured 0.960; floor sits just below so real regressions fail.
 
 /**
  * Per-language floors. The overall floor alone hides a single-language regression:
- * one language can collapse while the others hold the aggregate above 0.78. Each
- * language therefore carries its own floor, set ~0.06–0.10 below its measured
+ * one language can collapse while the others hold the aggregate above 0.95. Each
+ * language therefore carries its own floor, set just below its measured
  * recall so a 2-occurrence drop in ANY language fails CI while a single borderline
  * flip does not. Every supported language MUST appear here (a new language without
  * a floor fails loudly below), so detector parity stays a per-language commitment.
  */
 const PER_LANGUAGE_FLOOR: Readonly<Record<string, number>> = {
   c: 0.85, // measured 0.933
-  csharp: 0.75, // measured 0.833
-  go: 0.68, // measured 0.760
-  java: 0.58, // measured 0.667
-  js: 0.88, // measured 0.955
-  python: 0.9, // measured 1.000
-  ruby: 0.72, // measured 0.800
-  rust: 0.8, // measured 0.889
+  csharp: 0.94, // measured 1.000
+  go: 0.87, // measured 0.920
+  java: 0.88, // measured 0.926
+  js: 0.95, // measured 1.000
+  python: 0.95, // measured 1.000
+  ruby: 0.87, // measured 0.920
+  rust: 0.94, // measured 1.000
 };
 
 test("recall benchmark: detection recall over real-world idioms", async () => {
