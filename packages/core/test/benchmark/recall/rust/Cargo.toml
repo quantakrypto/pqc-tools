@@ -17,7 +17,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 tracing = "0.1"
 
 # --- key material and signatures ---
-rsa = "0.9"
+rsa = "0.10"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 

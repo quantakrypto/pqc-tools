@@ -26,7 +26,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 - Improved detection of aliases, bounded Java and Ruby factories, C key options and Go SSH usage. Refined algorithm attribution for Rust imports, Go X.509 handlers and OpenSSL contexts. See the [feature guides](docs/roadmap-features/README.md) for audit details and limits.
 - Updated the development tools to `@eslint/js` 10.0.1, `@noble/post-quantum` 0.8.1, `@types/node` 26.6.12, `esbuild` 0.28.2, `prettier` 3.10.3, `tsx` 4.23.18, `eslint` 10.17.0 and `typescript-eslint` 8.79.0.
 - The MCP Registry and container image now follow the published npm version. Release checks verify the tag, package versions, lockfile, runtime identifiers and registry metadata. The container must return the release version during MCP initialization before upload.
-- Move CI and publication to Node 24. Refresh CodeQL, Scorecard, artifact upload and the Java benchmark dependencies.
+- Move CI and publication to Node 24. Refresh CodeQL, Scorecard, artifact upload and the Java and Rust benchmark dependencies.
 
 ### Fixed
 
