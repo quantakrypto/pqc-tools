@@ -11,9 +11,15 @@ A renamed provider, a multiline call or a constant passed to a Java factory can 
 | Rust | Imported signing types, ring agreement keys and secp256k1 signing or verification | Require a matching import and operation for these forms |
 | Ruby | Signing and verification on a directly assigned OpenSSL EC key | Reassignment invalidates the binding. Keys used for agreement retain the conservative classification. |
 | JavaScript and TypeScript | Multiline Node signatures and renamed signature calls | Resolve aliases from `crypto` and `node:crypto` only, excluding type-only imports and unrelated object methods |
-| C headers | PEM bodies across adjacent quoted lines | Require payload evidence after the marker |
+| Public keys | Plain, escaped and adjacent C string PEM blocks | Require a matching footer and a complete public key before assigning a family |
 
 The new binding checks ignore comments and quoted examples. Code that deliberately stores cryptographic material as a string remains eligible for the separate PEM detector.
+
+## Public key evidence
+
+qScan passes bounded public-key data to the [Node public key parser](https://nodejs.org/api/crypto.html#cryptocreatepublickeykey) and checks that the result can be exported to the same bytes. It recognizes unambiguous RSA, DSA, EdDSA, DH, X25519 and X448 keys. A generic EC public key alone cannot distinguish signing from key agreement. Incomplete or unsupported keys keep a generic finding. No private key parser is used for this classification.
+
+Runtime-recognized ML-KEM, ML-DSA and SLH-DSA public keys enter the inventory with their parameter sets. Use Node 24.8 or newer with native support for all three families. Older runtimes can still recognize parameter names in source. The scan settings fingerprint includes Node and OpenSSL version information to keep parser differences out of confirmed historical changes.
 
 ## Measurements and checks
 
@@ -22,7 +28,7 @@ The original [recall corpus](../validation/recall-benchmark.md) rose from 149 to
 The focused tests cover exact sites, reassignments, mixed EC uses, inactive imports, shadowed names, mutable Ruby registries, comments, quoted examples and malformed input. A caller can supply an application-specific [parser plugin](08-detectors.md) when more precise source semantics are needed.
 
 ```sh
-node --import tsx --test packages/core/test/{source-bindings,static-factory-names,c-go-options,rust-imports,benchmark,recall}.test.ts
+node --import tsx --test packages/core/test/{source-bindings,static-factory-names,c-go-options,rust-imports,pem-public,benchmark,recall}.test.ts
 ```
 
 ## Limits

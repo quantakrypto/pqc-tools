@@ -20,6 +20,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ### Changed
 
+- Identify supported public PEM key families and inventory recognized post-quantum keys by parameter set. Unreadable public keys keep a generic finding.
 - Improved detection of aliases, bounded Java and Ruby factories, C key options and Go SSH usage. Refined algorithm attribution for Rust imports, Go X.509 handlers and OpenSSL contexts. See the [feature guides](docs/roadmap-features/README.md) for audit details and limits.
 
 ## [0.13.0] - 2026-12-29

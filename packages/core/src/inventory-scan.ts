@@ -1,3 +1,4 @@
+import { PUBLIC_HEADER, publicKeyInfo } from "./public-key.js";
 import type { InventoryAsset, SourceLocation } from "./types.js";
 
 /**
@@ -15,7 +16,7 @@ import type { InventoryAsset, SourceLocation } from "./types.js";
  * finding" that every severity gate, badge rule and exit code then has to learn
  * to ignore.
  *
- * Lexical, like the rest of the engine. It over-reports a mention in a comment
+ * Primarily lexical, with a native parser for public keys. It can also count a comment
  * and under-reports an algorithm reached through an alias, which is the right
  * trade for an inventory: an entry you can dismiss costs a glance, a missing one
  * is a claim you cannot make.
@@ -237,6 +238,21 @@ function lineOf(content: string, index: number): number {
  * counted as `SHA-3`. Each match position is claimed once.
  */
 export function inventoryFile(file: string, content: string): InventoryAsset[] {
+  const assets = lexicalInventory(file, content);
+  if (!content.includes("-----BEGIN PUBLIC KEY-----")) return assets;
+  const embedded: InventoryAsset[][] = [];
+  for (const match of content.matchAll(new RegExp(PUBLIC_HEADER))) {
+    const name = publicKeyInfo(content, match[0], match.index + match[0].length)?.pqc;
+    if (!name) continue;
+    // Use the exact same parameter naming and family classification as source.
+    const entries = lexicalInventory(file, name);
+    for (const entry of entries) entry.locations = [{ file, line: lineOf(content, match.index) }];
+    embedded.push(entries);
+  }
+  return embedded.length ? mergeAssets([assets, ...embedded]) : assets;
+}
+
+function lexicalInventory(file: string, content: string): InventoryAsset[] {
   const byAlgorithm = new Map<string, InventoryAsset>();
   // Hyphenated hybrids can also contain a bare algorithm token. Track
   // occupied spans in linear space rather than rescanning all prior matches.

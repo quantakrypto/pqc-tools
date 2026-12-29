@@ -23,7 +23,7 @@ import { VERSION } from "./version.js";
 const CACHE_VERSION = 1;
 // Include detector semantics in cache and comparison identities even when a
 // development build shares the same package version with an earlier build.
-const DETECTION_REVISION = 2;
+const DETECTION_REVISION = 3;
 
 /** One cached file: the content hash it was computed for, and its findings. */
 export interface CacheEntry {
@@ -57,6 +57,9 @@ export function rulesetFingerprint(
   return JSON.stringify([
     VERSION,
     DETECTION_REVISION,
+    // Native public key support can differ between Node and OpenSSL releases.
+    process.versions.node.split(".")[0],
+    process.versions.openssl.split(".").slice(0, 2),
     ids,
     disabled,
     scopes.source,
