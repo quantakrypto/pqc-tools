@@ -189,6 +189,8 @@ test("a URL in probe-target gets past target parsing", async () => {
   for (const r of [viaUrl, viaHost]) {
     assert.doesNotMatch(r.summary, /takes a host, not a URL/);
     assert.doesNotMatch(r.summary, /CIDR/);
+    assert.equal(r.status, "failed");
+    assert.equal(r.score, null);
   }
 });
 

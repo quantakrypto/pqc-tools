@@ -2,12 +2,7 @@
 
 **Fail CI when new quantum-vulnerable cryptography lands.**
 
-A zero-dependency GitHub Action that runs [qScan](../qscan) over your repository,
-writes a [SARIF](https://sarifweb.azurewebsites.net/) report you can upload to
-GitHub code scanning, annotates every finding inline in the diff, and (optionally)
-comments a summary on the pull request. With a **baseline**, only *new*
-quantum-vulnerable crypto fails the build, so you can adopt it on a legacy
-codebase without drowning in pre-existing findings.
+The Action runs [qScan](../qscan), writes a [SARIF](https://sarifweb.azurewebsites.net/) or JSON report, annotates new findings and can post a pull request summary. Use a [baseline](#how-baselines-work) to accept existing occurrences for the severity check. An optional mandate check evaluates the full scan.
 
 It also runs the other two checks, selected with [`checks`](#running-more-than-a-scan):
 **conformance** ([Sieve](../sieve), FIPS 203/204/205 against your own
@@ -34,7 +29,7 @@ jobs:
   quantakrypto:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: quantakrypto — Quantum Readiness Scan
         id: quantakrypto
@@ -90,16 +85,16 @@ A ready-to-copy workflow lives at
 | `path` | `.` | Directory (or file) to scan, relative to the repo root. |
 | `ignore` | | Extra paths to exclude, comma- or newline-separated (the CLI's repeatable `--ignore`). Use it for content, fixtures or docs that *describe* cryptography without using it: they match the detectors and become findings you never wanted. A baseline is the wrong tool there, because it files them as known debt rather than as not-code. |
 | `include` | | Restrict the scan to paths matching these patterns, comma- or newline-separated. Empty scans everything not excluded. |
-| `severity-threshold` | `high` | Minimum severity that fails the build: `critical`, `high`, `medium`, `low`, `info`. Findings below this never fail. |
-| `fail-on-findings` | `true` | When `true`, exit non-zero if any finding at/above the threshold remains. Set `false` to report only. |
+| `severity-threshold` | `high` | Minimum severity for the severity check. Choose `critical`, `high`, `medium`, `low` or `info`. |
+| `fail-on-findings` | `true` | Fail on new findings at or above the threshold. Set `false` to disable this check. A configured mandate still applies. |
 | `format` | `sarif` | Report format written to `output`: `sarif` or `json`. |
 | `output` | `quantakrypto.sarif.json` | Path of the report file to write (relative to the workspace). |
-| `baseline` | _(none)_ | Path to a qScan baseline file (`{ version, fingerprints }`, as written by `qscan --write-baseline`). Findings whose fingerprint it lists are suppressed, so only **new** crypto fails. |
+| `baseline` | _(none)_ | File written by `qscan --write-baseline`. Each accepted occurrence suppresses one match for the severity check. |
 | `comment-pr` | `false` | When `true` (and a token + PR context exist), post a summary comment on the PR. Never fails the build. |
 | `github-token` | _(none)_ | Token used to comment on the PR. Usually `${{ github.token }}`. |
-| `redact-snippets` | `false` | When `true`, omit the matched source snippet from every finding in the written report. Snippets of sensitive findings (embedded key material) are **always** omitted regardless of this setting. |
+| `redact-snippets` | `false` | Omit source snippets from all findings in the report. The Action always omits sensitive snippets. Inventory locations contain only file paths and coordinates. |
 | `mandate` | _(none)_ | Comma/space-separated compliance mandate ids to gate against (`cnsa-2.0`, `nist-ir-8547`). Deadline-aware: reports each prohibited finding with its clause + deadline, fails the build only once a disallow deadline has passed. Independent of `fail-on-findings`; empty disables the gate. |
-| `lead-months` | _(none)_ | Fail early when a `mandate` disallow deadline is within this many months. |
+| `lead-months` | _(none)_ | Start enforcing a disallow deadline this many calendar months early in UTC. Use `0` for the deadline itself. |
 | `fail-now` | `false` | When `true`, fail on any `mandate`-prohibited finding immediately, regardless of its deadline. |
 | `policy` | _(none)_ | Path to an org crypto-policy JSON (workspace-relative). With `mandate`, families the policy permits/is transitioning are annotated and exempt from the early gate (`lead-months`/`fail-now`); a passed disallow deadline still fails. |
 
@@ -116,14 +111,9 @@ A ready-to-copy workflow lives at
 `checks` takes any comma-separated subset of `scan`, `conformance` and `probe`,
 so one step covers all seven combinations.
 
-The checks are **independent**, which is worth being precise about: each writes
-its own section of the job summary, and one failing does not take the others
-down with it. The SARIF report, the outputs, and the [exit
-behavior](#exit-behavior) below all come from `scan` alone. Conformance and probe
-report their verdicts to the job summary (and, on a platform-triggered run, to
-quantakrypto); a failing conformance battery or a weak endpoint does not fail
-the job. A *misconfiguration* still does, as it does for the scan: a missing
-`i-own-this`, an unknown check id, an unusable `conformance-impl`.
+Each selected check writes a section of the job summary. The report file, outputs and [build gates](#exit-behavior) come from `scan`. A probe or conformance result is advisory for the job. Invalid inputs such as an unknown check, a missing `conformance-impl` or missing ownership attestation fail configuration validation.
+
+If the primary TLS or SSH handshake fails, the summary reports unknown readiness. On a platform-triggered probe, the Action returns `status: failed` and a null score. The `readiness-score` output always describes the static scan when one ran.
 
 ```yaml
       - uses: quantakrypto/pqc-tools/packages/action@v1
@@ -142,19 +132,9 @@ the job. A *misconfiguration* still does, as it does for the scan: a missing
           i-own-this: "true"
 ```
 
-Three things are worth knowing before you enable them:
-
-- **`conformance` runs a command from your repository.** That is the whole point
-  of a conformance harness, but it means the step executes repository code. On a
-  `pull_request` from a fork, that code is the contributor's. Gate it
-  accordingly, or run conformance only on `push`.
-- **`i-own-this` is a legal statement, not a flag.** Active probing of endpoints
-  you are not authorised to test may be unlawful. It lives in the committed
-  workflow so it is attributable in `git blame`.
-- **A conformance run that cannot start is a failure, not a clean sheet.** If
-  `conformance-impl` does not resolve to a runnable command, every check in the
-  battery fails identically. The action reports that as one "the harness never
-  ran" finding rather than as hundreds of cryptographic defects.
+- **Review the implementation command.** The conformance check executes repository code, including contributor code on fork pull requests. Restrict the check to trusted revisions.
+- **Probe only endpoints you are authorized to test.** The workflow must explicitly set `i-own-this` to `true`.
+- **Check that Sieve reached a verdict.** If the implementation cannot run or no non-advisory check completes, the platform records a failed assessment. Review the job summary before relying on the result.
 
 ## Reporting to the quantakrypto platform
 
@@ -171,9 +151,7 @@ request, and it is constrained on purpose:
 - redirects are refused rather than followed, and the request times out;
 - the token is registered as a secret with the runner, so it is masked in logs.
 
-Nothing about your source leaves CI: the payload is the readiness score, the
-finding list, and a one-line summary. You do not write any of this yourself.
-Committing the generated workflow is the whole integration.
+The scan callback includes the readiness score, summary, finding metadata and available inventory. It includes file paths and line numbers and omits source snippets. The callback uses the full scan before baseline suppression.
 
 ## Comment-only migration plan (`mode: comment-plan`)
 
@@ -235,57 +213,28 @@ output; the badge colours itself (green ≥ 80, amber 50–79, red < 50):
 
 ## Exit behavior
 
-The action **exits 1** (failing the job) when **both** are true:
+In scan mode, either of two checks can fail the job with exit code 1.
 
-1. `fail-on-findings` is `true`, **and**
-2. at least one finding at or above `severity-threshold` survives the baseline.
+- **Severity.** When `fail-on-findings` is `true`, any occurrence at or above `severity-threshold` that remains after baseline suppression fails the job.
+- **Mandate.** A prohibited finding fails the job at its disallow deadline or earlier under `lead-months` or `fail-now`. The mandate check evaluates all findings even when the severity check is disabled or a baseline accepts them. A policy acknowledgement applies only to early enforcement.
 
-Otherwise it exits 0. In all cases it writes the report file, sets outputs, and
-emits inline annotations. Configuration errors (bad inputs, scan failures) also
-fail the job with an `::error::` annotation. Severity ordering, most to least
-severe: `critical` > `high` > `medium` > `low` > `info`.
-
-Inline annotations are emitted per finding: blocking severities (at/above the
-threshold) as `::error::`, lower severities as `::warning::`/`::notice::`, each
-anchored to the finding's file and line so they appear in the PR diff.
+The Action writes the report, sets outputs and annotates new findings before applying these checks. Input errors and scan failures also fail the job.
 
 ## How baselines work
 
-The Action and the [`qscan`](../qscan) CLI share **one** baseline format and
-**one** fingerprint, defined in [`@quantakrypto/core`](../core). A baseline is a small
-versioned file — `{ "version": 1, "fingerprints": [ … ] }` — written by
-`qscan --write-baseline`. The fingerprint is a stable SHA-256 of the finding's
-rule id, file, and (whitespace-normalized) code snippet, *excluding line/column*
-so that unrelated edits which merely shift code up or down a file don't resurface
-old findings. Any finding whose fingerprint already appears in the baseline is
-suppressed; only genuinely new quantum-vulnerable crypto can fail the build.
+The Action and [qScan](../qscan#baselines) share a versioned baseline. A source fingerprint identifies a rule, file path and whitespace-normalized snippet. It survives line shifts. Version 2 accepts one occurrence per fingerprint unless the optional `counts` map specifies a higher total. If you accept two identical occurrences in a file and a pull request adds a third, the Action reports one new occurrence.
 
-Because the format is shared, a baseline produced locally with the CLI is
-honoured byte-for-byte by the Action in CI, and vice versa.
+1. Run `qscan .` on a trusted revision and review the findings. Use the same scan root and path filters as the Action.
+2. Create the parent directory with `mkdir -p .quantakrypto` and run `qscan . --write-baseline .quantakrypto/baseline.json` to capture the reviewed scan.
+3. Commit the file and set `baseline: ".quantakrypto/baseline.json"` in the workflow. Review the changes before refreshing a baseline.
 
-Typical adoption flow:
+**Migrating from version 1.** An old source fingerprint accepts at most one occurrence. Old dependency advisory entries no longer suppress findings because they grouped every advisory on a manifest together. Version 2 distinguishes packages and advisory IDs within each manifest. Review any resurfaced findings before regenerating the baseline. Dependency advisory checks require a separate [qScan `--audit` run](../qscan#dependency-advisories). The Action's static scan does not run those external tools.
 
-1. Run `qscan --write-baseline .quantakrypto/baseline.json` once on `main` and commit
-   the baseline file.
-2. Point `baseline:` at that file. From then on, pull requests fail only when
-   they introduce **new** findings at/above the threshold.
-3. Refresh the baseline whenever you remediate, by re-running `--write-baseline`
-   and re-committing it.
+The baseline affects inline annotations, the new finding count and the severity check. The report file, readiness score, platform inventory and mandate check retain the full scan. A missing or malformed baseline produces a warning and suppresses nothing.
 
 ## Design
 
-- **One code path with the CLI** — the scan, report rendering, and baseline are
-  not re-implemented here. The Action calls `runQscan` / `renderReport` from
-  [`@quantakrypto/qscan`](../qscan) and the shared baseline
-  (`fingerprintFinding` / `applyBaseline` / `loadBaseline`) from
-  [`@quantakrypto/core`](../core), so the Action and the `qscan` CLI produce identical
-  findings, reports, and baseline semantics. This module is just the
-  GitHub-runner glue (inputs, outputs, annotations, PR comment, exit policy).
-  The same holds for the other two checks: `conformance` calls
-  [`@quantakrypto/sieve`](../sieve) and `probe` calls
-  [`@quantakrypto/qprobe`](../qprobe), including qProbe's own target parser, so
-  the ownership rule that gates the CLI is the one that gates the Action rather
-  than a second copy of it here.
+- **Shared scanning and reporting.** The Action calls `runQscan` and `renderReport` from [`@quantakrypto/qscan`](../qscan), then uses the baseline helpers in [`@quantakrypto/core`](../core) for its severity check. It delegates conformance to [Sieve](../sieve) and endpoint checks to [qProbe](../qprobe).
 - **One place decides what a result means** — the payload the platform receives
   is built in [`src/platform.ts`](src/platform.ts), not in the user's workflow.
   It used to be `jq` inside every repository that installed us, which meant a bug

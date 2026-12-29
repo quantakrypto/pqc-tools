@@ -120,8 +120,10 @@ sieve --impl "<command...>" --param <set> [options]
   --inherit-env        pass the FULL parent env to the SUT (DANGEROUS; see below)
   --json               machine-readable report
 
-exit: 0 = PASS, 1 = FAIL, 2 = usage error
+exit: 0 = PASS, 1 = FAIL or ERROR, 2 = usage error
 ```
+
+Omit `--only` to run every applicable category enabled for the selected parameter set. An explicit selection must contain at least one category, and every name must be available for that run. For example, `--only sizes,dsa` combines categories from different families, and selecting `timing` requires `--timing` on ML-KEM. The CLI rejects invalid selections with exit code `2` before starting the implementation. The programmatic API rejects an invalid `only` option with a `RangeError`.
 
 ## Programmatic API
 
@@ -152,14 +154,17 @@ process.exit(report.overall === "PASS" ? 0 : 1);
 | `kat`                | all     | —         | **SKIPPED** unless `--vectors <dir>` of official ACVP files is given; then checks decaps/seeded-keygen/seeded-encaps/sigVer against those exact expected values. Never fabricated. |
 | `timing`             | ML-KEM  | (AF-02)   | **ADVISORY only.** Coarse decaps timing for valid vs. invalid ct. Reports a signal but never changes the verdict — cross-process timing is noisy and not proof of (non-)constant-time behavior. |
 
-The overall verdict is **FAIL** if any non-advisory category fails, else
-**PASS**. A `skip` (e.g. KAT with no vectors) never causes a failure.
+### Interpreting the verdict
 
-### ERROR: when the implementation could not be run
+| Verdict | Meaning |
+|---|---|
+| `PASS` | At least one non-advisory check passed and no non-advisory category failed. |
+| `FAIL` | The implementation responded and at least one non-advisory category failed. |
+| `ERROR` | Sieve could not run the implementation or had no non-advisory check result to judge. |
 
-There is a third verdict, **ERROR**, and it outranks both. If the SUT never
-returned a single protocol response — it could not be spawned, it died, or it
-never answered — the report contains one `harness` category and nothing else:
+An optional skip leaves the verdict unchanged when other checks ran. For example, `--only sizes,kat` can pass without vectors if the size checks pass. By itself, `--only kat` without vectors produces a skipped category and an overall `ERROR`. A timing-only run also produces `ERROR` because timing is advisory.
+
+If a check fails because the implementation could not start or never answered a request, Sieve reports a single `harness` category.
 
 ```
 [FAIL] harness — the implementation under test could not be run, so no conformance checks were performed
@@ -169,24 +174,9 @@ checks: 0 pass, 1 fail, 0 skip
 OVERALL: ERROR
 ```
 
-This distinction matters. A **FAIL** is a statement about your implementation;
-an **ERROR** is a statement about the harness. Reporting the second as the first
-is how a misconfigured `--impl` used to produce ~35 high-severity findings
-tagged with bug classes that were never exercised — a confident verdict about
-code that never executed.
+A valid `{"ok": false}` reply counts as a response. Sieve evaluates refusals against each check's expectations and retains the results if the implementation later stops responding.
 
-A SUT that starts and replies `{"ok": false}` is *not* an ERROR: it is alive and
-speaking the protocol, so its refusals are a genuine conformance signal and the
-full battery runs. Nor is one that dies part-way, since by then it had answered
-and the failures recorded against it are real.
-
-This costs nothing on a healthy run. It reads a response counter the runner
-keeps anyway, rather than spending a probe request to ask a question the run
-itself already answers.
-
-The CLI still exits **1** for ERROR, as it does for FAIL — only a PASS exits 0,
-so existing CI gates are unaffected. Read `.overall` from the JSON report to
-tell the two apart.
+Both `FAIL` and `ERROR` exit with code `1`. Read `overall` in the JSON report to tell them apart. The check counts include advisory categories, so use `overall` for CI decisions.
 
 ## Honest stance on KAT vectors
 

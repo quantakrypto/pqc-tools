@@ -11,30 +11,60 @@
  */
 import type { ScanResult, SarifLog, CycloneDxBom } from "@quantakrypto/core";
 import { toSarif, toJson, toCbom } from "@quantakrypto/core";
-import type { RunResult } from "./index.js";
+import type { EndpointReport, RunResult } from "./index.js";
 import { VERSION } from "./version.js";
+
+function primaryComplete(r: EndpointReport): boolean {
+  const primary = r.mode === "ssh" ? r.ssh : r.tls;
+  return Boolean(primary && !primary.error);
+}
+
+// Also handle reports assembled by callers of earlier package versions.
+type ProbeInput = Omit<RunResult, "probeComplete"> & { probeComplete?: boolean };
+
+export function assessProbe(
+  reports: EndpointReport[],
+  inventory: RunResult["inventory"],
+  complete = true,
+) {
+  const probeComplete =
+    complete &&
+    reports.length > 0 &&
+    reports.every(primaryComplete) &&
+    Number.isFinite(inventory.readinessScore);
+  return {
+    probeComplete,
+    inventory: probeComplete
+      ? inventory
+      : { ...inventory, readinessScore: null, readinessStatus: "unknown" as const },
+  };
+}
 
 /**
  * Adapt a {@link RunResult} to a {@link ScanResult}. `filesScanned` is the number
  * of endpoints probed; `root` is the probed target list.
  */
-export function toScanResult(run: RunResult, startedAt: string, finishedAt: string): ScanResult {
+export function toScanResult(
+  run: ProbeInput,
+  startedAt: string,
+  finishedAt: string,
+): ScanResult<number | null> {
   return {
     root: run.reports.map((r) => `${r.target.host}:${r.target.port}`).join(", ") || "(no targets)",
     findings: run.findings,
     filesScanned: run.reports.length,
-    inventory: run.inventory,
+    inventory: assessProbe(run.reports, run.inventory, run.probeComplete).inventory,
     startedAt,
     finishedAt,
     toolVersion: `qprobe ${VERSION}`,
   };
 }
 
-export function toSarifReport(run: RunResult, startedAt: string, finishedAt: string): SarifLog {
+export function toSarifReport(run: ProbeInput, startedAt: string, finishedAt: string): SarifLog {
   return toSarif(toScanResult(run, startedAt, finishedAt));
 }
 
-export function toCbomReport(run: RunResult, startedAt: string, finishedAt: string): CycloneDxBom {
+export function toCbomReport(run: ProbeInput, startedAt: string, finishedAt: string): CycloneDxBom {
   const bom = toCbom(toScanResult(run, startedAt, finishedAt));
   // core's toCbom labels the producing tool "qScan"; correct it for qProbe so a
   // merged code+endpoints CBOM attributes each plane to the right tool.
@@ -45,33 +75,20 @@ export function toCbomReport(run: RunResult, startedAt: string, finishedAt: stri
 }
 
 export function toJsonReport(
-  run: RunResult,
+  run: ProbeInput,
   startedAt: string,
   finishedAt: string,
 ): Record<string, unknown> {
   // Core's structured JSON (findings + inventory), augmented with the per-endpoint
   // probe detail qProbe uniquely carries (negotiated params, hybrid result).
-  const base = toJson(toScanResult(run, startedAt, finishedAt));
-  const probeComplete = run.reports.every((r) =>
-    r.mode === "ssh" ? Boolean(r.ssh && !r.ssh.error) : Boolean(r.tls && !r.tls.error),
-  );
-  if (!probeComplete) {
-    const inventory = base.inventory;
-    if (inventory && typeof inventory === "object") {
-      base.inventory = {
-        ...(inventory as Record<string, unknown>),
-        readinessScore: null,
-        readinessStatus: "unknown",
-      };
-    }
-  }
+  const scan = toScanResult(run, startedAt, finishedAt);
   return {
-    ...base,
-    probeComplete,
+    ...toJson(scan),
+    probeComplete: scan.inventory.readinessScore !== null,
     endpoints: run.reports.map((r) => ({
       target: `${r.target.host}:${r.target.port}`,
       mode: r.mode,
-      complete: r.mode === "ssh" ? Boolean(r.ssh && !r.ssh.error) : Boolean(r.tls && !r.tls.error),
+      complete: primaryComplete(r),
       positives: r.positives,
       tls: r.tls,
       hybrid: r.hybrid,

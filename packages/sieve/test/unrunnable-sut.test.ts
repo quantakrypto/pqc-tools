@@ -196,3 +196,20 @@ test("describeSutError degrades honestly with no stderr and passes other errors 
   );
   assert.equal(describeSutError(timeout), timeout.message);
 });
+
+test("invalid or inapplicable category selections are refused before spawn", async () => {
+  for (const only of [[], ["typo"], ["sizes", "typo"], ["dsa"], ["timing"]]) {
+    await assert.rejects(runSieve({ command: [], param: "ml-kem-768", only }), RangeError);
+  }
+});
+
+test("a skipped-only run has no conformance verdict", async () => {
+  const report = await runSieve({
+    command: [process.execPath, "--version"],
+    param: "ml-kem-768",
+    only: ["kat"],
+  });
+  assert.equal(report.counts.pass, 0);
+  assert.equal(report.counts.skip, 1);
+  assert.equal(report.overall, "ERROR");
+});

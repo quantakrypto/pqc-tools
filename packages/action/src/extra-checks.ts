@@ -59,11 +59,18 @@ export async function runProbeCheck(target: string, iOwnThis: boolean): Promise<
     // Throws TargetError with an actionable message on anything that is not a
     // single host (or host:port) named directly.
     const parsed = parseTarget(normalizeProbeTarget(target), DEFAULT_PROBE_PORT);
-    const { findings, inventory } = await runProbe({
+    const { findings, inventory, probeComplete } = await runProbe({
       targets: [parsed],
       mode: "auto",
       attest: { iOwnThis },
     });
+    if (!probeComplete || inventory.readinessScore === null) {
+      return {
+        ...scoredResult("qProbe", null, findings),
+        status: "failed",
+        summary: "qProbe could not complete the primary handshake. Readiness is unknown.",
+      };
+    }
     return scoredResult("qProbe", inventory.readinessScore, findings);
   } catch (err) {
     // Target and attestation errors land here, and they are the operator's to fix.

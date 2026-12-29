@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildInventory } from "@quantakrypto/core";
 import { classifyTls } from "../src/classify.js";
-import { toSarifReport, toCbomReport, toJsonReport } from "../src/report.js";
+import {
+  assessProbe,
+  toScanResult,
+  toSarifReport,
+  toCbomReport,
+  toJsonReport,
+} from "../src/report.js";
 import type { RunResult } from "../src/index.js";
 import type { Target } from "../src/target.js";
 
@@ -19,6 +25,7 @@ function sampleRun(): RunResult {
   const hybrid = { hybridSelected: false };
   const findings = classifyTls(target, tls, hybrid);
   return {
+    probeComplete: true,
     reports: [{ target, mode: "tls", tls, hybrid, positives: [], findings }],
     findings,
     inventory: buildInventory(findings),
@@ -56,6 +63,7 @@ test("qprobe JSON report carries the shared inventory + per-endpoint detail", ()
 
 test("failed primary probe marks JSON readiness unknown instead of 100", () => {
   const run: RunResult = {
+    probeComplete: false,
     reports: [
       {
         target,
@@ -76,4 +84,28 @@ test("failed primary probe marks JSON readiness unknown instead of 100", () => {
   assert.equal(json.probeComplete, false);
   assert.equal(json.inventory?.readinessScore, null);
   assert.equal(json.inventory?.readinessStatus, "unknown");
+});
+
+test("a partial run keeps findings but cannot carry a numeric score", () => {
+  const run = sampleRun();
+  const other = {
+    target,
+    mode: "ssh" as const,
+    ssh: { error: "connection closed", pqKexOffered: false },
+    positives: [],
+    findings: [],
+  };
+  const mixed = [...run.reports, other];
+  const result = assessProbe(mixed, run.inventory);
+  assert.equal(result.probeComplete, false);
+  assert.equal(result.inventory.readinessScore, null);
+  assert.equal(result.inventory.readinessStatus, "unknown");
+  assert.equal(toScanResult({ ...run, reports: mixed }, T0, T1).inventory.readinessScore, null);
+  assert.equal(
+    toScanResult({ ...run, probeComplete: false }, T0, T1).inventory.readinessScore,
+    null,
+  );
+  assert.equal(assessProbe([], run.inventory).probeComplete, false);
+  assert.equal(assessProbe(run.reports, run.inventory).probeComplete, true);
+  assert.equal(typeof run.inventory.readinessScore, "number");
 });

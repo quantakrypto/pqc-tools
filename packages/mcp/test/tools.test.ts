@@ -329,3 +329,35 @@ test("describeError sanitizes an arbitrary error but preserves intentional ones"
   assert.doesNotMatch(leaky, /\/etc\/shadow/);
   assert.match(leaky, /internal error occurred/i);
 });
+
+test("incomplete probe text and JSON agree on unknown readiness", async () => {
+  const { __test } = await import("../src/tools.js");
+  const { buildInventory } = await import("@quantakrypto/core");
+  const result = __test.formatProbeResult({
+    reports: [],
+    inventory: buildInventory([]),
+    findings: [],
+    probeComplete: false,
+  });
+  assert.doesNotMatch(result.content[0].text, /100\/100/);
+  const json = JSON.parse(result.content[1].text);
+  assert.equal(json.probeComplete, false);
+  assert.equal(json.inventory.readinessScore, null);
+  assert.equal(json.inventory.readinessStatus, "unknown");
+});
+
+test("MCP retains inventoried assets and drops sensitive source", async (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "qk-mcp-inventory-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const marker = "AGE-SECRET-KEY-1" + "SYNTHETIC".repeat(6);
+  writeFileSync(join(dir, "app.js"), 'const cipher = "AES-256";\n');
+  writeFileSync(join(dir, "keys.txt"), marker);
+  await withEnv({ QUANTAKRYPTO_MCP_ROOT: dir }, async () => {
+    const scan = await callTool("scan_path", { path: dir, format: "json" });
+    const inv = await callTool("inventory_crypto", { path: dir });
+    assert.ok(!JSON.stringify([scan, inv]).includes(marker));
+    const json = JSON.parse(inv.content[1].text);
+    assert.ok(json.assets.some((a: { algorithm: string }) => a.algorithm === "AES-256"));
+    assert.deepEqual(json, JSON.parse(scan.content[0].text).inventory);
+  });
+});

@@ -69,6 +69,22 @@ test("verify_fix works across languages (Python) and rejects unknown ones", asyn
 
 /* -------------------------- apply_verified_patch -------------------------- */
 
+test("apply_verified_patch rejects stale targets and repeated findings introduced by a patch", async () => {
+  const finding = { ruleId: "tls-legacy-version", location: { file: "server.ts", line: 1 } };
+  const legacy = "const opts = { minVersion: 'TLSv1.1' };\n";
+  const sibling = "const b = { rejectUnauthorized: false };\n";
+  for (const [originalContent, newContent] of [
+    [sibling, sibling.replace("false", "true")],
+    [
+      legacy + legacy.replace("opts", "other") + sibling,
+      sibling + sibling.replace("const b", "const c"),
+    ],
+  ]) {
+    const result = await callTool("apply_verified_patch", { finding, originalContent, newContent });
+    assert.equal(JSON.parse(textOf(result)).approved, false);
+  }
+});
+
 test("apply_verified_patch approves a clean fix and rejects a sink-injecting one", async () => {
   const finding = {
     ruleId: "tls-legacy-version",

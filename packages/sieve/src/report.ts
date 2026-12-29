@@ -20,7 +20,7 @@ const ADVISORY_CATEGORIES = new Set<string>(["timing"]);
  */
 export const HARNESS_CATEGORY = "harness";
 
-/** PASS / FAIL are verdicts on the implementation; ERROR means it never ran. */
+/** PASS / FAIL are verdicts on the implementation; ERROR means no assessment was possible. */
 export type Verdict = "PASS" | "FAIL" | "ERROR";
 
 /** Per-category counts. */
@@ -44,11 +44,8 @@ export interface SieveReport {
   /**
    * Overall verdict (advisory categories excluded).
    *
-   * `ERROR` means the implementation under test could not be run at all, so no
-   * conformance conclusion was reached. It is deliberately distinct from `FAIL`:
-   * a `FAIL` is a statement about the implementation, an `ERROR` is a statement
-   * about the harness, and reporting the second as the first invents defects
-   * that were never tested.
+   * `ERROR` means the harness could not run the implementation or no
+   * non-advisory checks ran. `FAIL` requires a failed non-advisory check.
    */
   overall: Verdict;
   categories: CategoryResult[];
@@ -71,7 +68,7 @@ function tally(categories: readonly CategoryResult[]): CategoryCounts {
 
 /**
  * Compute the overall verdict: ERROR if the SUT could not be run, else FAIL if
- * any non-advisory category failed, else PASS.
+ * any non-advisory category failed. A pass requires an executed check.
  *
  * ERROR wins over everything: if the implementation never ran, nothing else in
  * the report is a statement about it.
@@ -83,7 +80,13 @@ export function overallVerdict(categories: readonly CategoryResult[]): Verdict {
     if (ADVISORY_CATEGORIES.has(c.category)) continue;
     if (c.status === "fail") return "FAIL";
   }
-  return "PASS";
+  const checked = categories.some(
+    (c) =>
+      !ADVISORY_CATEGORIES.has(c.category) &&
+      c.status === "pass" &&
+      c.checks.some((check) => check.status === "pass"),
+  );
+  return checked ? "PASS" : "ERROR";
 }
 
 /** Assemble a {@link SieveReport} from category results and run metadata. */

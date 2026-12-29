@@ -163,6 +163,19 @@ export async function runSieve(opts: RunSieveOptions): Promise<SieveReport> {
     throw new RangeError(`unknown parameter set: ${opts.param}`);
   }
   const sizes = sizesFor(opts.param);
+  const applicable = categoriesFor(sizes.family, opts.timing ?? false);
+  const selected = opts.only && new Set(opts.only);
+  if (selected) {
+    if (selected.size === 0) throw new RangeError("Select at least one Sieve category");
+    for (const name of selected) {
+      if (!applicable.some((c) => c.name === name)) {
+        throw new RangeError(
+          `Unknown or unavailable category "${name}" for ${opts.param}. Available: ${applicable.map((c) => c.name).join(", ")}`,
+        );
+      }
+    }
+  }
+  const cats = selected ? applicable.filter((c) => selected.has(c.name)) : applicable;
   const iterations = opts.iterations ?? 32;
   const startedAt = new Date();
   const t0 = performance.now();
@@ -179,11 +192,6 @@ export async function runSieve(opts: RunSieveOptions): Promise<SieveReport> {
 
   const results: CategoryResult[] = [];
   try {
-    let cats = categoriesFor(sizes.family, opts.timing ?? false);
-    if (opts.only && opts.only.length > 0) {
-      const want = new Set(opts.only);
-      cats = cats.filter((c) => want.has(c.name));
-    }
     for (const cat of cats) {
       try {
         const res = await cat.run({
