@@ -14,3 +14,5 @@ coverage/
 .env
 .env.*
 !.env.example
+
+/editors/vscode/*.vsix

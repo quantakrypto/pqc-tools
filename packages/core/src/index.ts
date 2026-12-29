@@ -139,6 +139,7 @@ export {
 } from "./detect-utils.js";
 
 // Inventory + readiness score.
+export { inventoryFile } from "./inventory-scan.js";
 export { buildInventory } from "./inventory.js";
 
 // Vulnerable-dependency database (the manifest scanner is used internally by scan()).

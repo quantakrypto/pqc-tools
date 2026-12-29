@@ -1,0 +1,100 @@
+{
+  "name": "qscan",
+  "displayName": "qScan · Post-quantum readiness",
+  "publisher": "quantakrypto",
+  "description": "Review cryptographic usage, migration guidance and local cryptographic inventory while you edit.",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/quantakrypto/pqc-tools.git",
+    "directory": "editors/vscode"
+  },
+  "main": "./extension.cjs",
+  "files": [
+    "extension.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "qscan.scanFile",
+        "title": "Scan Current File",
+        "category": "qScan"
+      },
+      {
+        "command": "qscan.scanWorkspace",
+        "title": "Scan Workspace",
+        "category": "qScan"
+      },
+      {
+        "command": "qscan.inventory",
+        "title": "Show Cryptographic Inventory",
+        "category": "qScan"
+      },
+      {
+        "command": "qscan.clear",
+        "title": "Clear Diagnostics",
+        "category": "qScan"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "qscan.scanFile",
+          "when": "resourceScheme == file"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "qScan",
+      "properties": {
+        "qscan.live": {
+          "type": "boolean",
+          "default": true,
+          "description": "Scan open local files after edits and saves in trusted workspaces."
+        },
+        "qscan.minimumSeverity": {
+          "type": "string",
+          "default": "low",
+          "enum": [
+            "critical",
+            "high",
+            "medium",
+            "low",
+            "info"
+          ],
+          "description": "Lowest severity to include in Problems."
+        },
+        "qscan.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Project-relative qScan glob patterns to exclude from workspace scans."
+        }
+      }
+    }
+  }
+}
