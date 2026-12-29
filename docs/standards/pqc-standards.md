@@ -1,26 +1,15 @@
 # PQC standards currency — source of truth & review cadence
 
-A post-quantum readiness scanner is only as credible as the standards its
-recommendations track. This page operationalizes the quarterly re-check that
-keeps those recommendations current, and records how drift is caught
-automatically.
+The scanner uses a [dated standards snapshot](../../packages/core/src/standards.ts) for recommendations, mandate deadlines and review reminders. Review it every three months.
 
-## Where the facts live
+## Sources checked on December 29, 2026
 
-The **single source of truth** is
-[`packages/core/src/standards.ts`](../../packages/core/src/standards.ts) —
-`PQC_STANDARDS`, a typed, dated, cited snapshot of the NIST / CNSA / IETF facts
-the tool depends on:
-
-- **NIST FIPS 203 / 204 / 205** — ML-KEM, ML-DSA, SLH-DSA (the remediation targets).
-- **CNSA 2.0 tiers** — the Category-3 and Category-5 KEM / signature parameter sets.
-- **NIST SP 800-208** — LMS / XMSS stateful hash-based signatures.
-- **NIST IR 8547** — the 2030-deprecate / 2035-disallow migration timeline.
-- **Emerging** — HQC (backup KEM), FN-DSA / Falcon (draft FIPS 206), X-Wing.
-- **Hybrids** — X25519MLKEM768, SecP384r1MLKEM1024.
-
-Every fact carries a `source` and an `asOf` month; the snapshot carries
-`lastReviewed`, `nextReview`, and `reviewIntervalMonths` (**quarterly**).
+- [NIST post-quantum standards](https://csrc.nist.gov/Projects/post-quantum-cryptography/post-quantum-cryptography-standardization) cover ML-KEM, ML-DSA and SLH-DSA in FIPS 203, 204 and 205. [NIST's PQC project](https://csrc.nist.gov/projects/post-quantum-cryptography) also tracks HQC and FN-DSA (Falcon) through standardization.
+- [NIST SP 800-227, section 4.6](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-227.pdf) describes approved approaches for multi-algorithm key establishment. The commercial profile recommends hybrids during transition where supported.
+- [NIST SP 800-208](https://csrc.nist.gov/pubs/sp/800/208/final) covers the approved stateful hash-based signature parameter sets for LMS/HSS and XMSS/XMSSMT.
+- [NIST IR 8547, section 4](https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf) retains the general transition dates of 2030 for deprecation and 2035 for disallowance. Earlier deadlines can apply to specific systems.
+- The [NSA CNSA 2.0 FAQ](https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/1/CSI_CNSA_2.0_FAQ_.PDF#page=18) describes the CNSSP 15 deadlines for national security systems. Subject to exceptions, unsupported equipment and services must be phased out by December 31, 2030 and general use is required by December 31, 2031. The scanner maps these dates to warning and failure gates. Its commercial tier uses ML-KEM-768 and ML-DSA-65. The CNSA profile uses ML-KEM-1024 and ML-DSA-87.
+- [RFC 10024](https://datatracker.ietf.org/doc/rfc10024/) defines X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 for TLS 1.3. Check protocol approval separately for CNSA deployments. [X-Wing](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/) remains an Internet-Draft.
 
 ## How drift is caught (automatically)
 
@@ -48,7 +37,7 @@ Do this on or before `nextReview`:
    - CNSA 2.0 tier or milestone changes,
    - HQC draft-FIPS / other backup-algorithm progress,
    - TLS/HPKE hybrid-group changes (IETF drafts → RFCs),
-   - IR 8547 status (draft → final) and any date changes.
+   - IR 8547 revisions and any date changes.
 2. **Update `standards.ts`** — edit the affected facts and bump their `asOf`.
    If a recommendation target changes, update `remediation.ts`'s `TIER_PARAMS` /
    notes in the same commit (the drift test will otherwise fail).

@@ -38,10 +38,10 @@ const prohibitRsa: CryptoPolicy = { name: "org", prohibited: ["RSA"] };
 
 // The catalog derives each regime's deadlines from its own PQC_STANDARDS timeline
 // (effective the LAST day of each year — see mandates.ts): nist-ir-8547 from
-// transitionTimeline (2030 / 2035), cnsa-2.0 from cnsaTimeline (2030 / 2033). The
+// transitionTimeline (2030 / 2035), cnsa-2.0 from cnsaTimeline (2030 / 2031). The
 // standards drift test (standards.test.ts) asserts that derivation; here we pin
 // the behavioral consequences. These constants are chosen so a cnsa-2.0 eval lands
-// in the same tier as the label (2031 is past cnsa deprecate 2030, before its 2033
+// in the same tier as the label (2031 is past cnsa deprecate 2030, before its 2031
 // disallow; 2036 is past both regimes' disallow).
 const DUE_NOW = new Date("2026-01-01"); // before every deprecate date
 const DEPRECATED_NOW = new Date("2031-06-01"); // past deprecate, before disallow
@@ -104,8 +104,8 @@ describe("evaluateMandates", () => {
     assert.equal(v.effective, "2030-12-31");
     assert.ok(v.monthsUntil > 0);
     // ...but the disallow clause is carried alongside for the gate. CNSA 2.0's
-    // own general exclusive-use milestone is 2033 (not IR 8547's 2035).
-    assert.equal(v.disallowEffective, "2033-12-31");
+    // own general exclusive-use milestone is 2031 (not IR 8547's 2035).
+    assert.equal(v.disallowEffective, "2031-12-31");
     assert.ok(v.monthsUntilDisallow !== null && v.monthsUntilDisallow > v.monthsUntil);
     assert.equal(ev.nextDeadline, "2030-12-31");
   });
@@ -120,9 +120,9 @@ describe("evaluateMandates", () => {
     assert.match(v.clause, /deprecate/);
     assert.equal(v.effective, "2030-12-31");
     assert.ok(v.monthsUntil < 0);
-    // ...while the disallow deadline (CNSA 2033) is still ahead and is next.
+    // ...while the disallow deadline (CNSA 2031) is still ahead and is next.
     assert.ok(v.monthsUntilDisallow !== null && v.monthsUntilDisallow > 0);
-    assert.equal(ev.nextDeadline, "2033-12-31");
+    assert.equal(ev.nextDeadline, "2031-12-31");
   });
 
   it("treats the deprecate effective date itself as passed", () => {
@@ -136,9 +136,9 @@ describe("evaluateMandates", () => {
     assert.equal(ev.hasViolation, true);
     const v = ev.findings[0];
     assert.equal(v.status, "violation");
-    // Surfaces the DISALLOW clause, not the deprecate one (CNSA disallow: 2033).
+    // Surfaces the DISALLOW clause, not the deprecate one (CNSA disallow: 2031).
     assert.match(v.clause, /disallow/);
-    assert.equal(v.effective, "2033-12-31");
+    assert.equal(v.effective, "2031-12-31");
     assert.ok(v.monthsUntilDisallow !== null && v.monthsUntilDisallow < 0);
     assert.equal(ev.nextDeadline, null);
   });
@@ -264,17 +264,17 @@ describe("mandateGateFails (deadline-aware default)", () => {
     );
   });
   it("leadMonths measures to the DISALLOW date, not the deprecate date", () => {
-    // 2029-08-01 under cnsa-2.0: ~17 months to deprecate (2030-12-31) but ~53 to
-    // disallow (2033-12-31). A 24-month lead window must NOT fail (it measures to
+    // 2029-08-01 under cnsa-2.0: ~17 months to deprecate (2030-12-31) but ~29 to
+    // disallow (2031-12-31). A 24-month lead window must NOT fail (it measures to
     // the disallow date, which is far out); an 80-month window must.
     const due = evaluateMandates([rsa], ["cnsa-2.0"], new Date("2029-08-01"));
     assert.equal(mandateGateFails(due, { leadMonths: 24 }), false);
     assert.equal(mandateGateFails(due, { leadMonths: 80 }), true);
   });
   it("leadMonths fails a deprecated finding when disallow is within the window", () => {
-    // 2033-08-01 under cnsa-2.0: deprecated (past 2030-12-31), ~5 months to the
-    // 2033-12-31 disallow.
-    const ev = evaluateMandates([rsa], ["cnsa-2.0"], new Date("2033-08-01"));
+    // 2031-08-01 under cnsa-2.0: deprecated (past 2030-12-31), ~5 months to the
+    // 2031-12-31 disallow.
+    const ev = evaluateMandates([rsa], ["cnsa-2.0"], new Date("2031-08-01"));
     assert.equal(ev.findings[0].status, "deprecated");
     assert.equal(mandateGateFails(ev, { leadMonths: 6 }), true);
     assert.equal(mandateGateFails(ev, { leadMonths: 3 }), false);
@@ -307,5 +307,21 @@ describe("mandateGateFails + org policy composition", () => {
     assert.equal(mandateGateFails(ack, { failNow: true }), true);
     // ...and under every early-gate option, including leadMonths.
     assert.equal(mandateGateFails(ack, { leadMonths: 6 }), true);
+  });
+});
+
+describe("UTC lead-month boundaries", () => {
+  const fails = (day: string, leadMonths: number) =>
+    mandateGateFails(evaluateMandates([rsa], ["cnsa-2.0"], new Date(day)), { leadMonths });
+  it("does not round remaining days down to zero", () => {
+    assert.equal(fails("2031-12-20", 0), false);
+    assert.equal(fails("2031-12-30T23:59:59Z", 0), false);
+    assert.equal(fails("2031-12-31", 0), true);
+  });
+  it("clamps to the final day of shorter months", () => {
+    assert.equal(fails("2031-11-29", 1), false);
+    assert.equal(fails("2031-11-30", 1), true);
+    assert.equal(fails("2028-02-28", 46), false);
+    assert.equal(fails("2028-02-29", 46), true);
   });
 });

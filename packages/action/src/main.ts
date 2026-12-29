@@ -138,7 +138,7 @@ export function readInputs(env: NodeJS.ProcessEnv = process.env): ActionInputs {
   let leadMonths: number | undefined;
   if (leadMonthsRaw !== "") {
     leadMonths = Number(leadMonthsRaw);
-    if (!Number.isInteger(leadMonths) || leadMonths < 0) {
+    if (!Number.isSafeInteger(leadMonths) || leadMonths < 0) {
       throw new TypeError(
         `Invalid lead-months "${leadMonthsRaw}"; expected a non-negative integer`,
       );
@@ -389,13 +389,7 @@ export function mandateGateRows(
   opts: MandateGateOptions = {},
 ): MandateFindingVerdict[] {
   if (ev.hasViolation) return ev.findings.filter((v) => v.status === "violation");
-  const gated = ev.findings.filter((v) => !v.acknowledged);
-  if (opts.failNow) return gated;
-  if (opts.leadMonths !== undefined) {
-    const lead = opts.leadMonths;
-    return gated.filter((v) => v.monthsUntilDisallow !== null && v.monthsUntilDisallow <= lead);
-  }
-  return [];
+  return ev.findings.filter((row) => mandateGateFails({ ...ev, findings: [row] }, opts));
 }
 
 /**
@@ -604,7 +598,7 @@ function resolveInWorkspace(p: string, env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * Load the shared `@quantakrypto/core` baseline (the `{ version, fingerprints }`
+ * Load the shared `@quantakrypto/core` baseline (the `{ version, fingerprints, counts? }`
  * format written by `qscan --write-baseline`). `loadBaseline` is tolerant of a
  * missing/unparseable file, so it degrades to "suppress nothing" — but a
  * workflow that DID set `baseline:` and expects suppression would then fail on

@@ -155,28 +155,14 @@ These create the *demand* for the toolset. quantakrypto-tools **helps with the
 technical discovery/migration steps** these mandates require; it does not by
 itself make any entity "compliant."
 
-> **Update (2026-07): mandates with hard algorithm deadlines are now enforceable
-> via `--mandate`.** The two regimes that carry dated algorithm prohibitions —
-> **CNSA 2.0** and **NIST IR 8547** — can be gated directly:
-> `qscan ./ --mandate cnsa-2.0` (repeatable; also `nist-ir-8547`, and exposed as
-> the `mandate` / `lead-months` / `fail-now` inputs on the GitHub Action)
-> evaluates every finding against the mandate's dated, named clauses and reports
-> each prohibited classical public-key finding (RSA, ECDH, ECDSA, EdDSA, DH,
-> DSA, ECIES) with its clause, deadline, and citation. The gate is
-> **deadline-aware**: a prohibited finding is a warning once the deprecation
-> date passes and fails the build only once the disallow date passes;
-> `--lead-months <n>` fails early when a disallow deadline is within `n` months,
-> and `--fail-now` fails on any prohibited finding immediately. Each regime uses
-> its OWN dated timeline (single source of truth, `PQC_STANDARDS`): **NIST IR
-> 8547** deprecates classical PKC after 2030 and disallows after **2035**, while
-> **CNSA 2.0** encodes its own exclusive-use milestones — deprecate after 2030,
-> disallow after **2033** (CNSA's general NSS exclusive-use date), so the
-> `cnsa-2.0` gate fails ~two years earlier than `nist-ir-8547`.
-> Scope honesty: this is a *family-level* gate — it does not assert PQC
-> parameter levels (e.g. ML-KEM-768 where CNSA 2.0 requires 1024; see
-> [COMPARISON.md](COMPARISON.md) §2.4), and X25519/X448 are deliberately not
-> flagged, since they are the classical half of the recommended hybrid
-> (X25519MLKEM768) and flagging them would false-positive hybrid deployments.
+> **Mandate gates** (reviewed December 2026). Run `qscan ./ --mandate cnsa-2.0` or `qscan ./ --mandate nist-ir-8547` to report affected findings with a clause, date and citation. You can select both. The GitHub Action provides equivalent `mandate`, `lead-months` and `fail-now` inputs.
+>
+> The [CNSA 2.0 guidance](https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/1/CSI_CNSA_2.0_FAQ_.PDF#page=18) calls for phasing out unsupported equipment and services by December 31, 2030 and general CNSA 2.0 use in national security systems by December 31, 2031, subject to exceptions. The scanner uses those milestones for its warning and failure dates. The [NIST IR 8547 timeline](https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf) deprecates quantum-vulnerable public-key algorithms after 2030 and disallows them after 2035. The scanner uses December 31 of each year as the gate date.
+>
+> `--lead-months <n>` moves enforcement earlier by whole UTC calendar months, clamping to the last day of a shorter month. Zero leaves the deadline unchanged. `--fail-now` immediately enforces the selected mandates.
+>
+> This is a family-level check of RSA, ECDH, ECDSA, EdDSA, DH, DSA and ECIES. It excludes X25519 and X448 to avoid flagging hybrid deployments. It cannot establish parameter-level compliance, protocol approval or whether an exception applies. See [COMPARISON.md](COMPARISON.md) §2.4.
+>
 > **DORA, NIS2, and PCI DSS** require approved/strong cryptography but set **no
 > independent algorithm date** of their own; they inherit these CNSA 2.0 /
 > IR 8547 timelines, so the same mandate-gate output supports their

@@ -49,6 +49,10 @@ console.log(
   `  - ${s.transitionTimeline.source} (asOf ${s.transitionTimeline.asOf}) — ` +
     `deprecate after ${s.transitionTimeline.deprecateAfter}, disallow after ${s.transitionTimeline.disallowAfter}`,
 );
+console.log(
+  `  - ${s.cnsaTimeline.source} (asOf ${s.cnsaTimeline.asOf}) — ` +
+    `phase out unsupported equipment by ${s.cnsaTimeline.deprecateAfter}, general NSS use by ${s.cnsaTimeline.disallowAfter}`,
+);
 for (const c of [...s.emerging, ...s.hybrids]) line(c);
 
 // Advisory: never fail the build. The drift test is the hard gate.

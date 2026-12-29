@@ -91,7 +91,7 @@ test("DRIFT: profile param sets stay aligned with the standards source of truth"
     getStandardsProfile("nist")?.disallowAfter,
     PQC_STANDARDS.transitionTimeline.disallowAfter,
   );
-  // The CNSA 2.0 profile's deadlines track CNSA's OWN timeline (2030/2033), not
+  // The CNSA 2.0 profile's deadlines track CNSA's OWN timeline (2030/2031), not
   // IR 8547's — so `--profile cnsa-2.0` can never disagree with `--mandate cnsa-2.0`.
   assert.equal(
     getStandardsProfile("cnsa-2.0")?.deprecateAfter,
@@ -100,7 +100,7 @@ test("DRIFT: profile param sets stay aligned with the standards source of truth"
   assert.equal(
     getStandardsProfile("cnsa-2.0")?.disallowAfter,
     PQC_STANDARDS.cnsaTimeline.disallowAfter,
-    "cnsa-2.0 profile disallow tracks cnsaTimeline (2033), not IR 8547's 2035",
+    "cnsa-2.0 profile disallow tracks cnsaTimeline (2031), not IR 8547's 2035",
   );
   assert.notEqual(
     getStandardsProfile("cnsa-2.0")?.disallowAfter,
