@@ -1,6 +1,6 @@
 # Detection through imports and literal values
 
-A renamed provider, a multiline call or a constant passed to a Java factory can hide a recognizable operation. The source detectors now follow selected local names to those operations. Run `qscan . --json` as usual. A finding points at the use, preserving its line, column and any multiline span.
+A renamed provider, a multiline call or a constant passed to a Java factory can hide a recognizable operation. The source detectors now follow selected local names to those operations. Run `qscan . --format json` as usual. A finding points at the use, preserving its line, column and any multiline span.
 
 | Language | Additional evidence | Checks that limit noise |
 | --- | --- | --- |
@@ -23,14 +23,14 @@ Runtime-recognized ML-KEM, ML-DSA and SLH-DSA public keys enter the inventory wi
 
 ## Measurements and checks
 
-The original [recall corpus](../validation/recall-benchmark.md) rose from 149 to 169 and then 176 detections out of 176 expected occurrences. These are file-level matches. Five expectations are covered by unclassified findings. The seven earlier misses were resolved before refining the separate Rust precision fixture's algorithm expectation from unknown to EdDSA for its explicit `ed25519_dalek::{SigningKey}` import. Neither scorer nor recall labels changed how matches are counted.
+The original [recall corpus](../validation/recall-benchmark.md) rose from 149 to 169 and then 176 detections out of 176 expected occurrences. These are file-level matches. Three expectations are covered by unclassified findings. Two use keys supplied by external files, and one contains a truncated public key. The seven earlier misses were resolved before refining the separate Rust precision fixture's algorithm expectation from unknown to EdDSA for its explicit `ed25519_dalek::{SigningKey}` import. Neither scorer nor recall labels changed how matches are counted.
 
 The focused tests cover exact sites, reassignments, mixed EC uses, inactive imports, shadowed names, mutable Ruby registries, comments, quoted examples and malformed input. A caller can supply an application-specific [parser plugin](08-detectors.md) when more precise source semantics are needed.
 
 ```sh
-node --import tsx --test packages/core/test/{source-bindings,static-factory-names,c-go-options,rust-imports,pem-public,benchmark,recall}.test.ts
+node --import tsx --test packages/core/test/{source-bindings,static-factory-names,c-go-options,c-evp-signing,rust-imports,pem-public,benchmark,recall}.test.ts
 ```
 
 ## Limits
 
-Static analysis cannot determine every runtime key type or branch. C reports the known options flowing to key generation, and Go keeps a generic signer import unclassified. A Java EC generator receives a medium-confidence signing inference only within a small single-purpose class with an initialized ECDSA signature and no competing key-agreement evidence. Ruby follows limited literal expressions, including join operations on frozen name registries. These checks never run application code.
+Static analysis cannot determine every runtime key type or branch. For C, an EC key traced from generation to signing within a function or through one unambiguous local factory supports a medium-confidence ECDSA inference. This does not establish the curve. Go keeps a generic signer import unclassified. A Java EC generator receives a medium-confidence signing inference only within a small single-purpose class with an initialized ECDSA signature and no competing key-agreement evidence. Ruby follows limited literal expressions, including join operations on frozen name registries. These checks never run application code.

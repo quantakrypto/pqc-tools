@@ -16,10 +16,8 @@ import type { InventoryAsset, SourceLocation } from "./types.js";
  * finding" that every severity gate, badge rule and exit code then has to learn
  * to ignore.
  *
- * Primarily lexical, with a native parser for public keys. It can also count a comment
- * and under-reports an algorithm reached through an alias, which is the right
- * trade for an inventory: an entry you can dismiss costs a glance, a missing one
- * is a claim you cannot make.
+ * Primarily lexical, with a native parser for public keys. This pass can
+ * count a mention in a comment or miss an algorithm reached through an alias.
  */
 
 type Pattern = {

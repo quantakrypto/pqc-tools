@@ -17,11 +17,11 @@ The [recall corpus](../../packages/core/test/benchmark/recall/) has **88 labeled
 recall = detected / (detected + missed)
 ```
 
-This metric does not measure family accuracy, exact source locations or false positives. Matching by file can also associate a label with a different call of the same family. The [source binding tests](../../packages/core/test/source-bindings.test.ts) check call sites and negative cases independently. The current corpus checks every labeled occurrence and limits unclassified matches to five. Each new language needs a floor.
+This metric does not measure family accuracy, exact source locations or false positives. Matching by file can also associate a label with a different call of the same family. The [source binding tests](../../packages/core/test/source-bindings.test.ts) check call sites and negative cases independently. The current corpus checks every labeled occurrence and limits unclassified matches to three. Each new language needs a floor.
 
 ## Current measured results
 
-**176 of 176 expected occurrences detected.** Five matches rely on the existing unknown-family allowance. This is a fixed-corpus result. The previous runs found 149 and then 169 occurrences. Separate site and negative tests exercise cases the file-level score cannot distinguish.
+**176 of 176 expected occurrences detected.** Three matches rely on the existing unknown-family allowance. Two are JavaScript one-shot signature operations with externally supplied keys. The third is a truncated public key in a C header. Two EC operations use the existing family-level allowance for secp256k1. The scanner can trace signing intent without proving the curve. This is a fixed-corpus result. The previous runs found 149 and then 169 occurrences. Separate site and negative tests exercise cases the file-level score cannot distinguish.
 
 | Difficulty | Detected | Missed | Recall |
 | --- | ---: | ---: | ---: |

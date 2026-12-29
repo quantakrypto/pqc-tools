@@ -4244,6 +4244,120 @@ function evpKeygenTypes(content, isCode) {
   }
   return matches2;
 }
+function evpEcSigning(content, isCode) {
+  if (!content.includes("EVP_PKEY_EC") || !content.includes("EVP_DigestSignInit"))
+    return;
+  const source = sourceBindings(content, isCode);
+  if (!source)
+    return;
+  const { tokens, word, value } = source;
+  const at = (i, ...words) => words.every((w, n) => word(i + n) === w);
+  const body = (i) => {
+    let scope = tokens[i].scope;
+    while (scope >= 0 && tokens[scope].scope >= 0)
+      scope = tokens[scope].scope;
+    return word(scope - 1) === ")" ? scope : -1;
+  };
+  let gen = -1, init = -1;
+  for (let i = 0; i < tokens.length; i++) {
+    if (word(i) === "#" && /^(?:define|undef)$/.test(word(i + 1)) && word(i + 2).startsWith("EVP_"))
+      return;
+    if (word(i) === "EVP_PKEY_keygen") {
+      if (gen >= 0)
+        return;
+      gen = i;
+    }
+    if (word(i) === "EVP_DigestSignInit") {
+      if (init >= 0)
+        return;
+      init = i;
+    }
+    if (/^(?:SM2|NID_sm2|EVP_PKEY_(?:SM2|derive|HMAC|CMAC|new_mac_key)|ECDH_compute_key)$/i.test(word(i)))
+      return;
+  }
+  if (gen < 0 || init <= gen || !at(gen + 1, "(") || !at(gen + 3, ",", "&") || word(gen + 6) !== ")")
+    return;
+  const ctx = value(gen + 2);
+  if (ctx === void 0 || ctx < 0 || !at(ctx, "EVP_PKEY_CTX_new_id", "(", "EVP_PKEY_EC", ",", "NULL", ")", ";"))
+    return;
+  if (!at(ctx - 4, "EVP_PKEY_CTX", "*", word(gen + 2), "="))
+    return;
+  if (!at(init + 1, "(") || !at(init + 3, ",", "NULL", ","))
+    return;
+  const end = tokens[init + 1].pair;
+  let comma = init + 6;
+  while (comma < end && word(comma) !== ",") {
+    comma = word(comma) === "(" ? tokens[comma].pair + 1 : comma + 1;
+  }
+  if (comma + 4 !== end || !at(comma, ",", "NULL", ","))
+    return;
+  const output = gen + 5, input = end - 1;
+  const producer = body(gen), consumer = body(init);
+  if (producer < 0 || consumer < 0 || body(ctx) !== producer)
+    return;
+  for (let i = ctx + 1; i < gen; i++) {
+    if (word(i) !== word(gen + 2))
+      continue;
+    if (at(i + 1, "==", "NULL") || at(i - 1, "!", word(i), ")"))
+      continue;
+    if (word(i - 1) === "(" && /^EVP_PKEY_(?:keygen_init|paramgen_init|CTX_set_ec_paramgen_curve_nid|CTX_set_ec_param_enc)$/.test(word(i - 2)))
+      continue;
+    return;
+  }
+  const start = value(output), load = value(input);
+  if (start === void 0 || load === void 0 || start < 0 || load < 0)
+    return;
+  if (!at(start - 4, "EVP_PKEY", "*", word(output), "=", "NULL", ";") || body(start) !== producer)
+    return;
+  const allowed = /* @__PURE__ */ new Set([start - 2, output, input]);
+  if (producer === consumer) {
+    if (start !== load || word(input) !== word(output))
+      return;
+  } else {
+    const name = tokens[producer - 1].pair - 1;
+    if (!at(name - 3, "static", "EVP_PKEY", "*") || word(name) !== word(load))
+      return;
+    if (!at(load - 4, "EVP_PKEY", "*", word(input), "=", word(name), "(") || word(tokens[load + 1].pair + 1) !== ";" || body(load) !== consumer)
+      return;
+    allowed.add(load - 2);
+    if (tokens.some((t, i) => t.text === word(name) && i !== name && i !== load))
+      return;
+    let returned = false;
+    for (let i = producer + 1; i < tokens[producer].pair; i++) {
+      if (word(i) !== "return" || at(i + 1, "NULL", ";"))
+        continue;
+      if (returned || i < gen || !at(i + 1, word(output), ";") || value(i + 1) !== start)
+        return;
+      allowed.add(i + 1);
+      returned = true;
+    }
+    if (!returned)
+      return;
+  }
+  for (const [scope, key] of [
+    [producer, word(output)],
+    [consumer, word(input)]
+  ]) {
+    for (let i = scope + 1; i < tokens[scope].pair; i++) {
+      if (word(i) === "#")
+        return;
+      if (word(i) !== key || allowed.has(i))
+        continue;
+      if (at(i + 1, "==", "NULL") || at(i - 1, "!", key, ")"))
+        continue;
+      if (scope === consumer && i > end && at(i - 2, "EVP_PKEY_free", "(", key, ")"))
+        continue;
+      return;
+    }
+  }
+  const offsets = /* @__PURE__ */ new Set([tokens[gen].offset, tokens[init].offset]);
+  if (at(end + 1, "&", "&") || word(end + 1) === ";") {
+    const next = end + (word(end + 1) === ";" ? 2 : 3);
+    if (at(next, "EVP_DigestSign", "(", word(init + 2), ","))
+      offsets.add(tokens[next].offset);
+  }
+  return offsets;
+}
 var init_c_evp = __esm({
   "../core/dist/detectors/c-evp.js"() {
     "use strict";
@@ -4697,10 +4811,26 @@ var init_c = __esm({
         add(RE_C_DH, RULE_C_DH);
         const isCode = codePosition(file, content);
         const choices2 = evpKeygenTypes(content, isCode);
+        const signing = evpEcSigning(content, isCode);
+        const inferredSignature = {
+          algorithm: "ECDSA",
+          confidence: "medium",
+          category: "signature",
+          hndl: false,
+          message: "ECDSA is inferred from an EC key passed to EVP signing. Confirm the provider and key purpose at runtime.",
+          remediation: RULE_C_EVP_SIGN.remediation
+        };
         eachMatch(RE_C_EVP_KEYGEN, content, (m) => {
           if (!isCode(m.index))
             return;
           const at = { file, content, index: m.index, matchLength: m[0].length };
+          if (signing?.has(m.index)) {
+            findings.push(findingFromRule(RULE_C_EVP_KEYGEN, at, {
+              ...inferredSignature,
+              title: "C/OpenSSL EVP EC key generation for signing"
+            }));
+            return;
+          }
           const keyTypes = choices2.get(m.index);
           if (!keyTypes) {
             findings.push(findingFromRule(RULE_C_EVP_KEYGEN, at));
@@ -4727,12 +4857,7 @@ var init_c = __esm({
             if (/EVP_PKEY_new_mac_key|EVP_PKEY_(?:HMAC|CMAC)\b/.test(back))
               return;
           }
-          findings.push(findingFromRule(RULE_C_EVP_SIGN, {
-            file,
-            content,
-            index: m.index,
-            matchLength: m[0].length
-          }));
+          findings.push(findingFromRule(RULE_C_EVP_SIGN, { file, content, index: m.index, matchLength: m[0].length }, signing?.has(m.index) ? inferredSignature : void 0));
         });
         add(RE_C_SODIUM_BOX, RULE_C_SODIUM_BOX);
         add(RE_C_SODIUM_SIGN, RULE_C_SODIUM_SIGN);
@@ -5269,6 +5394,51 @@ var init_solidity = __esm({
   }
 });
 
+// ../core/dist/public-key.js
+import { createPublicKey } from "node:crypto";
+function publicKeyInfo(content, header, from) {
+  const input = content.slice(from, from + 16384);
+  const end = input.indexOf("-");
+  if (end < 0 || !input.startsWith(header.replace("BEGIN", "END"), end))
+    return;
+  const body = input.slice(0, end).replace(/\\n"[ \t]*\r?\n[ \t]*"/g, "").replace(/(?:\\r)?\\n|[ \t\r\n]/g, "");
+  if (!body || !/^[A-Za-z0-9+/]+={0,2}$/.test(body))
+    return;
+  const key = Buffer.from(body, "base64");
+  if (key.toString("base64") !== body)
+    return;
+  const type = header.includes("RSA ") ? "pkcs1" : "spki";
+  try {
+    const parsed = createPublicKey({ key, type, format: "der" });
+    const name = parsed.asymmetricKeyType;
+    if (!name || !parsed.export({ type, format: "der" }).equals(key))
+      return;
+    if (/^(?:ml-kem|ml-dsa|slh-dsa)-/.test(name))
+      return { pqc: name };
+    const algorithm = FAMILIES.get(name);
+    if (algorithm)
+      return { algorithm };
+  } catch {
+  }
+}
+var PUBLIC_HEADER, FAMILIES;
+var init_public_key = __esm({
+  "../core/dist/public-key.js"() {
+    "use strict";
+    PUBLIC_HEADER = /-----BEGIN (?:RSA )?PUBLIC KEY-----/g;
+    FAMILIES = /* @__PURE__ */ new Map([
+      ["rsa", "RSA"],
+      ["rsa-pss", "RSA"],
+      ["dsa", "DSA"],
+      ["dh", "DH"],
+      ["ed25519", "EdDSA"],
+      ["ed448", "EdDSA"],
+      ["x25519", "X25519"],
+      ["x448", "X448"]
+    ]);
+  }
+});
+
 // ../core/dist/detectors/pem.js
 function hasBase64Body(content, from) {
   const window = content.slice(from, from + 800);
@@ -5285,6 +5455,7 @@ var PEM_RULES, pemDetector;
 var init_pem = __esm({
   "../core/dist/detectors/pem.js"() {
     "use strict";
+    init_public_key();
     init_detect_utils();
     init_cwe();
     PEM_RULES = [
@@ -5423,10 +5594,10 @@ var init_pem = __esm({
         }
       },
       {
-        re: /-----BEGIN (?:RSA )?PUBLIC KEY-----/g,
+        re: PUBLIC_HEADER,
         meta: {
           id: "pem-public-key",
-          title: "Classical public key (PEM)",
+          title: "Embedded public key (PEM)",
           description: "SubjectPublicKeyInfo / PKCS#1 RSA public key block",
           category: "certificate",
           severity: "low",
@@ -5434,8 +5605,8 @@ var init_pem = __esm({
           algorithm: "unknown",
           hndl: false,
           cwe: CWE_BROKEN_CRYPTO,
-          message: "Embedded classical public key (RSA/EC/DSA); its key pair is not quantum-safe \u2014 forgeable signatures or classical key exchange.",
-          remediation: "Re-issue with PQC keys (ML-DSA / ML-KEM) as the ecosystem adopts them."
+          message: "Embedded public key. Confirm the algorithm and intended use before selecting a migration path.",
+          remediation: "Check the key type and verify whether the consuming application supports a post-quantum replacement."
         }
       },
       {
@@ -5487,12 +5658,18 @@ var init_pem = __esm({
           eachMatch(rule2.re, content, (m) => {
             if (!hasBase64Body(content, m.index + m[0].length))
               return;
+            const key = rule2.meta.id === "pem-public-key" ? publicKeyInfo(content, m[0], m.index + m[0].length) : void 0;
+            if (key?.pqc)
+              return;
             findings.push(findingFromRule(rule2.meta, {
               file,
               content,
               index: m.index,
               matchLength: m[0].length
-            }));
+            }, key?.algorithm ? {
+              algorithm: key.algorithm,
+              message: `Embedded ${key.algorithm} public key. Confirm where the corresponding key pair is used.`
+            } : void 0));
           });
         }
         return findings;
@@ -10223,6 +10400,9 @@ function rulesetFingerprint(detectors2, disabledRules, scopes = { source: true, 
   return JSON.stringify([
     VERSION,
     DETECTION_REVISION,
+    // Native public key support can differ between Node and OpenSSL releases.
+    process.versions.node.split(".")[0],
+    process.versions.openssl.split(".").slice(0, 2),
     ids,
     disabled,
     scopes.source,
@@ -10275,7 +10455,7 @@ var init_cache = __esm({
     "use strict";
     init_version();
     CACHE_VERSION = 1;
-    DETECTION_REVISION = 2;
+    DETECTION_REVISION = 3;
   }
 });
 
@@ -10357,6 +10537,22 @@ function lineOf(content, index) {
   return line;
 }
 function inventoryFile(file, content) {
+  const assets = lexicalInventory(file, content);
+  if (!content.includes("-----BEGIN PUBLIC KEY-----"))
+    return assets;
+  const embedded = [];
+  for (const match of content.matchAll(new RegExp(PUBLIC_HEADER))) {
+    const name = publicKeyInfo(content, match[0], match.index + match[0].length)?.pqc;
+    if (!name)
+      continue;
+    const entries = lexicalInventory(file, name);
+    for (const entry of entries)
+      entry.locations = [{ file, line: lineOf(content, match.index) }];
+    embedded.push(entries);
+  }
+  return embedded.length ? mergeAssets([assets, ...embedded]) : assets;
+}
+function lexicalInventory(file, content) {
   const byAlgorithm = /* @__PURE__ */ new Map();
   let claimed;
   for (const p of PATTERNS) {
@@ -10417,6 +10613,7 @@ var MAX_LOCATIONS, PQC, SYMMETRIC, PATTERNS;
 var init_inventory_scan = __esm({
   "../core/dist/inventory-scan.js"() {
     "use strict";
+    init_public_key();
     MAX_LOCATIONS = 5;
     PQC = [
       // Hybrids: the deployed shape of PQC key agreement today, and the thing a

@@ -263,7 +263,7 @@ async function loadLabels(): Promise<Labels> {
 // These thresholds are for the checked-in corpus only. Keep the language
 // list explicit so additions require a deliberate baseline review.
 const RECALL_FLOOR = 1;
-const MAX_UNCLASSIFIED = 5;
+const MAX_UNCLASSIFIED = 3;
 const PER_LANGUAGE_FLOOR: Readonly<Record<string, number>> = {
   c: 1,
   csharp: 1,
