@@ -77,16 +77,23 @@ export function commentStyleForFile(file: string): CommentStyle | null {
  * Advance past a string / char literal starting at `content[i]` (a quote char);
  * returns the index just after it. Two correctness rules a naive escape-scan got
  * wrong (both verified as real bugs):
- *   - a `'` char literal must close within a short window (`'\u{10FFFF}'` is ~11
+ *   - a C-style char literal must close within a short window (`'\u{10FFFF}'` is ~11
  *     chars); otherwise it is a Rust lifetime (`'a`) or a stray apostrophe, NOT a
  *     literal — return `i + 1` so the scan continues instead of consuming the
  *     rest of the file.
  *   - Go raw strings (backtick, when `rawBacktick`) do NOT process escapes, so a
  *     trailing backslash (`` `C:\` ``) must not swallow the closing delimiter.
  */
-function skipQuoted(content: string, i: number, n: number, rawBacktick: boolean): number {
+function skipQuoted(
+  content: string,
+  i: number,
+  n: number,
+  rawBacktick: boolean,
+  style: CommentStyle,
+): number {
   const quote = content[i];
-  if (quote === "'") {
+  // Ruby and Python single-quoted strings have no character-literal length limit.
+  if (quote === "'" && style === "c") {
     const limit = Math.min(n, i + 1 + 12);
     let j = i + 1;
     while (j < limit) {
@@ -130,7 +137,7 @@ export function commentSpans(
     const c = content[i];
     // String / char literal: skip past it (lexically correct for lifetimes + raw strings).
     if (c === '"' || c === "'" || c === "`") {
-      i = skipQuoted(content, i, n, rawBacktick);
+      i = skipQuoted(content, i, n, rawBacktick, style);
       continue;
     }
     if (style === "c" && c === "/" && content[i + 1] === "/") {
@@ -318,7 +325,7 @@ export function stringSpans(
     }
     if (c === '"' || c === "'" || c === "`") {
       const start = i;
-      const end = skipQuoted(content, i, n, rawBacktick);
+      const end = skipQuoted(content, i, n, rawBacktick, style);
       // A lone `'` (Rust lifetime, end === start+1) is not a string; skip it.
       if (c !== "'" || end > start + 1) spans.push([start, end]);
       i = end;

@@ -16,8 +16,8 @@
  * (EC)DH, X25519/X448) is harvest-now-decrypt-later exposed (hndl:true);
  * signatures (RSA/ECDSA/DSA/EdDSA) are hndl:false but forgeable by a quantum
  * attacker. `KeyPairGenerator.getInstance("EC")` is ambiguous (an EC key feeds
- * both ECDSA and ECDH), so it is classified conservatively as
- * key-exchange-capable (hndl:true), exactly as the Node/Python EC keygen rules.
+ * both ECDSA and ECDH). Keep it key-exchange-capable unless a dedicated
+ * signer/verifier provides specific evidence for a signing inference.
  */
 import type { Detector, Finding, RuleMeta } from "../types.js";
 import { codePosition } from "../comments.js";
@@ -32,7 +32,67 @@ import { CWE_BROKEN_CRYPTO, CWE_CERT_VALIDATION, CWE_WEAK_STRENGTH } from "../cw
 // algorithms. KeyGenerator/MessageDigest/Mac are intentionally excluded (they
 // are symmetric / hashing only).
 const RE_JAVA_GETINSTANCE =
-  /\b(KeyPairGenerator|Signature|Cipher|KeyAgreement|KeyFactory)\s*\.\s*getInstance\s*\(\s*(?:"([^"\r\n]+)"|([a-zA-Z_]\w*)(\s*\(\s*\))?)(?=\s*[,)]|$)/g;
+  /\b(KeyPairGenerator|Signature|Cipher|KeyAgreement|KeyFactory)\s*\.\s*getInstance\s*\(\s*(?:"([^"\r\n]+)"|([a-zA-Z_]\w*)(?:(\s*\(\s*\))|\s*\.\s*to(?:Upper|Lower)Case\s*\(\s*(?:Locale\.ROOT\s*)?\))?)(?=\s*[,)]|$)/g;
+
+// Accept a string constructed entirely in the statement immediately preceding
+// the factory. Never follow a mutable builder across statements or blocks.
+function precedingBuilder(
+  content: string,
+  call: number,
+  name: string,
+  isCode: (offset: number) => boolean,
+): string | undefined {
+  const start = Math.max(0, call - 1024);
+  const declaration =
+    /\bString\s+(\w+)\s*=\s*(new\s+StringBuilder\s*\([^;{}]{1,512});\s*(?:return\s+|(?:\w+\s+)?\w+\s*=\s*)?$/.exec(
+      content.slice(start, call),
+    );
+  if (!declaration || declaration[1] !== name || !isCode(start + declaration.index)) return;
+  const expression = declaration[2];
+  if (
+    !/^new\s+StringBuilder\s*\(\s*(?:"[\w./-]*"\s*)?\)(?:\s*\.\s*append\s*\(\s*"[\w./-]+"\s*\))*\s*\.\s*toString\s*\(\s*\)\s*$/.test(
+      expression,
+    )
+  )
+    return;
+  return [...expression.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join("");
+}
+
+// A curve alone says nothing about signature vs agreement. Restrict the
+// inference to a single-purpose class, one generator configured through its
+// own receiver, and an initialized ECDSA signature. Mixed contexts retain
+// the conservative default. No additional finding is generated.
+function signingGenerator(
+  content: string,
+  isCode: (position: number) => boolean,
+): number | undefined {
+  if (content.length > 32768 || !content.includes("ECGenParameterSpec")) return;
+  if (
+    /\b\w*(?:Agreement|ECDH|ECIES|Exchange|SharedSecret|generateSecret|doPhase|derive|encrypt|decrypt)\w*\b/i.test(
+      content,
+    )
+  )
+    return;
+  const types = [...content.matchAll(/\b(?:class|record|enum|interface)\s+(\w+)/g)].filter((m) =>
+    isCode(m.index),
+  );
+  if (types.length !== 1 || !/(?:ECDSA|Signer$|Verifier$|Signatures?$)/i.test(types[0][1])) return;
+  const factories = [
+    ...content.matchAll(/\b(?:KeyPairGenerator|Signature)\s*\.\s*getInstance\s*\(/g),
+  ].filter((m) => isCode(m.index));
+  if (factories.length !== 2 || factories.some((m) => m.index < types[0].index)) return;
+  const generator =
+    /\b(?:KeyPairGenerator|var)\s+(\w+)\s*=\s*(KeyPairGenerator\s*\.\s*getInstance\s*\(\s*"EC"\s*\)\s*;\s*\1\s*\.\s*initialize\s*\(\s*new\s+ECGenParameterSpec\s*\(\s*"[\w.-]{1,64}"\s*\)\s*\))/.exec(
+      content,
+    );
+  if (!generator || !isCode(generator.index)) return;
+  const signature =
+    /\b(?:Signature|var)\s+(\w+)\s*=\s*Signature\s*\.\s*getInstance\s*\(\s*"(?:[\w-]+with)?ECDSA"\s*\)\s*;\s*\1\s*\.\s*init(?:Sign|Verify)\s*\(/.exec(
+      content,
+    );
+  if (!signature || !isCode(signature.index)) return;
+  return generator.index + generator[0].length - generator[2].length;
+}
 
 // Accept only literal fragments. No interpolation, method execution, or
 // speculative variable expansion. Keep alternatives at the same call site.
@@ -444,10 +504,18 @@ export const javaDetector: Detector = {
 
     const isCode = codePosition(file, content);
     let bindings: Map<string, string[]> | undefined;
+    const signingSite = file.toLowerCase().endsWith(".java")
+      ? signingGenerator(content, isCode)
+      : undefined;
     eachMatch(RE_JAVA_GETINSTANCE, content, (m) => {
       if (!isCode(m.index)) return;
       if (m[3]) bindings ??= jcaBindings(content, isCode);
-      const algorithms = m[2] ? [m[2]] : (bindings?.get(m[3] + (m[4] ? "()" : "")) ?? []);
+      const built = m[3] && !m[4] ? precedingBuilder(content, m.index, m[3], isCode) : undefined;
+      const algorithms = m[2]
+        ? [m[2]]
+        : built
+          ? [built]
+          : (bindings?.get(m[3] + (m[4] ? "()" : "")) ?? []);
       const seen = new Set<string>();
       for (const alg of algorithms) {
         const rule = classifyGetInstance(m[1], alg);
@@ -457,7 +525,19 @@ export const javaDetector: Detector = {
           findingFromRule(
             rule,
             { file, content, index: m.index, matchLength: m[0].length },
-            algorithms.length > 1 ? { confidence: "medium" } : {},
+            m.index === signingSite
+              ? {
+                  algorithm: "ECDSA",
+                  category: "signature",
+                  confidence: "medium",
+                  hndl: false,
+                  title: "Java EC key generation for inferred ECDSA use",
+                  message:
+                    "ECDSA use is inferred from this class's signature initialization. Confirm whether the generated keys also serve key agreement.",
+                }
+              : algorithms.length > 1 || built
+                ? { confidence: "medium" }
+                : {},
           ),
         );
       }
