@@ -14,6 +14,11 @@ test("release metadata agrees with and without the exact tag", () => {
 });
 
 test("rejects stale package versions, internal pins and workspace lock entries", () => {
+  fails("package.json", (pkg) => (pkg.version = "0.0.0"));
+  fails("package-lock.json", (lock) => (lock.version = "0.0.0"));
+  fails("package-lock.json", (lock) => (lock.packages[""].version = "0.0.0"));
+  fails("packages/action/package.json", (pkg) => (pkg.private = false));
+  fails("packages/core/package.json", (pkg) => (pkg.private = true));
   for (const dir of ["core", "action", "agent", "mcp", "sieve", "qprobe", "qscan"]) {
     fails("packages/" + dir + "/package.json", (pkg) => (pkg.version = "0.0.0"));
     fails("package-lock.json", (lock) => (lock.packages["packages/" + dir].version = "0.0.0"));
@@ -36,7 +41,9 @@ function fails(file, mutate) {
     () => checkRelease(undefined, (path) => (path === file ? JSON.stringify(data) : read(path))),
     (error) =>
       error.message.includes(
-        file === "packages/core/package.json" ? "package-lock.json packages/core" : file,
+        file === "packages/core/package.json" && data.version !== version
+          ? "package-lock.json packages/core"
+          : file,
       ),
   );
 }

@@ -61,6 +61,8 @@ jobs:
         run: npm run lint
       - name: Format check (prettier)
         run: npm run format:check
+      - name: Check workspace and MCP release metadata
+        run: node scripts/check-release.mjs
       - name: Public API surface is frozen (no undocumented drift)
         run: npm run api:check
 

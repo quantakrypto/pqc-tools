@@ -17,7 +17,8 @@ export function checkRelease(tag, load = read) {
   }
   if (tag !== undefined) check("Release tag", tag, "v" + version);
 
-  const lock = json("package-lock.json").packages;
+  const lockfile = json("package-lock.json");
+  const lock = lockfile.packages;
   for (const dir of workspaces) {
     const path = "packages/" + dir;
     const file = path + "/package.json";
@@ -25,6 +26,7 @@ export function checkRelease(tag, load = read) {
     const entry = lock[path];
     const label = "package-lock.json " + path;
     check(file + " name", pkg.name, "@quantakrypto/" + dir);
+    check(file + " publication", Boolean(pkg.private), dir === "action");
     check(file, pkg.version);
     check(label, entry?.version);
     check(label + " name", entry.name, pkg.name);
@@ -61,6 +63,9 @@ export function checkRelease(tag, load = read) {
       check(registry + " npm version", npm[0].version);
     }
   }
+  check("package.json", json("package.json").version);
+  check("package-lock.json version", lockfile.version);
+  check("package-lock.json root", lock[""]?.version);
   const heading = load("CHANGELOG.md").match(/^## \[(\d[^\]]*)\] - \d{4}-\d{2}-\d{2}$/m);
   check("CHANGELOG.md latest release", heading?.[1]);
   return version;

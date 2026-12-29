@@ -6,6 +6,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
 ### Added
 
 - Multiline JSON detector sequences with identifier slots and alternatives. Applications can also register revisioned parser callbacks through the library without project-controlled code loading.
@@ -22,8 +24,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 - Identify supported public PEM key families and inventory recognized post-quantum keys by parameter set. Unreadable public keys keep a generic finding.
 - Improved detection of aliases, bounded Java and Ruby factories, C key options and Go SSH usage. Refined algorithm attribution for Rust imports, Go X.509 handlers and OpenSSL contexts. See the [feature guides](docs/roadmap-features/README.md) for audit details and limits.
-
-## [0.13.0] - 2026-12-29
+- Updated the development tools to `@eslint/js` 10.0.1, `@noble/post-quantum` 0.8.1, `@types/node` 26.6.12, `esbuild` 0.28.2, `prettier` 3.10.3, `tsx` 4.23.18, `eslint` 10.17.0 and `typescript-eslint` 8.79.0.
+- The MCP Registry and container image now follow the published npm version. Release checks verify the tag, package versions, lockfile, runtime identifiers and registry metadata. The container must return the release version during MCP initialization before upload.
+- Move CI and publication to Node 24. Refresh CodeQL, Scorecard, artifact upload and the Java benchmark dependencies.
 
 ### Fixed
 
@@ -34,11 +37,6 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 - TLS remediation uses Node's `minVersion` for TLS 1.3 and leaves ambiguous configurations for review. Verification requires a current target and rejects new occurrences of existing findings. Filename support matches the scanner.
 - Incomplete qProbe runs expose `probeComplete: false` and a null readiness score across the library, JSON, MCP and Action. Sieve rejects invalid category selections and reports an error if no non-advisory checks ran.
 - Triage previews preserve scan exit codes. Mandate gates use whole UTC calendar months. The [December standards review](docs/standards/pqc-standards.md) moves the general CNSA 2.0 use deadline to December 31, 2031 and updates TLS hybrid references to RFC 10024.
-
-### Changed
-
-- Updated the development tools to `@eslint/js` 10.0.1, `@noble/post-quantum` 0.8.1, `@types/node` 26.6.12, `esbuild` 0.28.2, `prettier` 3.10.3 and `tsx` 4.23.18.
-- The MCP registry entry now tracks the npm package and the version reported during initialization.
 
 ## [0.12.0] - 2026-08-14
 

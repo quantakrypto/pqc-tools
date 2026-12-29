@@ -1,6 +1,6 @@
 {
   "name": "quantakrypto-tools",
-  "version": "0.1.0",
+  "version": "0.13.0",
   "private": true,
   "type": "module",
   "description": "Open-source post-quantum readiness tooling by quantakrypto — scanner, MCP server, conformance battery, and CI action.",

@@ -12,8 +12,7 @@ name: MCP Registry
 
 on:
   workflow_dispatch:
-  release:
-    types: [published]
+  workflow_call:
 
 permissions:
   contents: read
@@ -29,7 +28,9 @@ jobs:
           persist-credentials: false
       - name: Install mcp-publisher (pinned)
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.0/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          curl -fsSL --retry 3 "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.0/mcp-publisher_linux_amd64.tar.gz" -o publisher.tar.gz
+          echo "1370446bbe74d562608e8005a6ccce02d146a661fbd78674e11cc70b9618d6cf  publisher.tar.gz" | sha256sum --check -
+          tar xzf publisher.tar.gz mcp-publisher
           sudo mv mcp-publisher /usr/local/bin/mcp-publisher
           mcp-publisher --version
       - name: Authenticate via OIDC and publish
