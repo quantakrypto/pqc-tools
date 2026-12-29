@@ -10187,7 +10187,7 @@ async function loadBaseline(path10, options = {}) {
   } catch (cause) {
     if (options.strict) {
       const detail = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(`could not read baseline file "${path10}": ${detail}`);
+      throw new Error(`could not read baseline file "${path10}": ${detail}`, { cause });
     }
     return empty;
   }

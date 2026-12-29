@@ -105,7 +105,7 @@ export async function writeBaseline(path: string, baseline: Baseline): Promise<v
   try {
     await writeFile(path, json, "utf8");
   } catch (cause) {
-    throw new Error(`could not write baseline file "${path}": ${errMessage(cause)}`);
+    throw new Error(`could not write baseline file "${path}": ${errMessage(cause)}`, { cause });
   }
 }
 

@@ -506,7 +506,7 @@ export async function runHndlInit(
 
   const content = scaffoldHndlYaml(result.findings);
   const target = resolveHndlTarget(options.path);
-  let exists = false;
+  let exists: boolean;
   try {
     await stat(target);
     exists = true;

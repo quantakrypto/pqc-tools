@@ -132,7 +132,7 @@ export async function loadBaseline(
   } catch (cause) {
     if (options.strict) {
       const detail = cause instanceof Error ? cause.message : String(cause);
-      throw new Error(`could not read baseline file "${path}": ${detail}`);
+      throw new Error(`could not read baseline file "${path}": ${detail}`, { cause });
     }
     return empty;
   }
