@@ -50,6 +50,15 @@ function label(v: unknown): v is string {
   return typeof v === "string" && v.length > 0 && v.length <= 1024 && !/\p{Cc}/u.test(v);
 }
 
+function exactSemver(version: string): boolean {
+  const match =
+    /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(
+      version,
+    );
+  // Numeric prerelease identifiers disallow leading zeroes. Build identifiers allow them.
+  return !!match && !match[1]?.split(".").some((part) => /^0\d+$/.test(part));
+}
+
 /**
  * Deliberately conservative subset. Never strip qualifiers or guess an
  * ecosystem, resolve a version range, or treat a tag as a pinned release.
@@ -60,13 +69,12 @@ function exactPurl(v: unknown): v is string {
   if (!match) return false;
   const [, type, name, version] = match;
   if (type === "npm") {
-    return (
-      /^(?:%40[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/.test(name) &&
-      /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(version)
-    );
+    return /^(?:%40[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*$/.test(name) && exactSemver(version);
   }
   return (
     name.split("/").every((s) => /^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$/.test(s)) &&
+    // A plus can introduce release metadata, never a floating selector such as 1.+.
+    /^[vV]?\d[\w-]*(?:\.[\w-]+)*(?:\+[\w-]+(?:\.[\w-]+)*)?$/.test(version) &&
     !/(?:^|\.)[xX](?:\.|$)/.test(version)
   );
 }
@@ -78,15 +86,23 @@ function componentPurl(component: Record<string, unknown>): string | undefined {
     (version !== undefined && version !== purl.slice(purl.lastIndexOf("@") + 1))
   )
     return;
-  if (purl.startsWith("pkg:npm/") && component.name !== undefined) {
-    const name = purl.slice("pkg:npm/".length, purl.lastIndexOf("@")).replace(/^%40/, "@");
-    if (component.name !== name && component.name !== name.split("/").at(-1)) return;
-    if (
-      name.startsWith("@") &&
-      component.group !== undefined &&
-      component.group !== name.split("/")[0]
-    )
-      return;
+  // CycloneDX can carry a full package name or a separate namespace and leaf.
+  // Check each supplied field even when the other field is absent.
+  const slash = purl.indexOf("/");
+  const type = purl.slice(4, slash);
+  const path = purl.slice(slash + 1, purl.lastIndexOf("@")).replace(/^%40/, "@");
+  const separator = path.lastIndexOf("/");
+  const group = separator < 0 ? "" : path.slice(0, separator);
+  if (component.group !== undefined && component.group !== group) return;
+  if (component.name !== undefined) {
+    if (!label(component.name)) return;
+    const normalize = (name: string) => {
+      if (type === "pypi") return name.toLowerCase().replace(/[-_.]+/g, "-");
+      if (type === "nuget") return name.toLowerCase();
+      return name;
+    };
+    const name = normalize(component.name);
+    if (name !== normalize(path) && name !== normalize(path.slice(separator + 1))) return;
   }
   return purl;
 }
@@ -247,7 +263,14 @@ function attachCbom(packages: Map<string, DependencyCryptoRecord>, raw: Uint8Arr
     !Array.isArray(doc.components)
   )
     throw new Error("expected a CycloneDX 1.6 CBOM with a metadata.component subject");
-  const purl = componentPurl(doc.metadata.component);
+  const subject = doc.metadata.component;
+  if (
+    subject.components !== undefined &&
+    (!Array.isArray(subject.components) || subject.components.length)
+  ) {
+    throw new Error("expected a single package CBOM without nested subject components");
+  }
+  const purl = componentPurl(subject);
   if (!purl)
     throw new Error("package CBOM must identify one exact versioned metadata.component.purl");
   const target = packages.get(purl);
@@ -255,7 +278,8 @@ function attachCbom(packages: Map<string, DependencyCryptoRecord>, raw: Uint8Arr
   if (target.evidence) throw new Error("duplicate CBOM for the same PURL");
   const assets = doc.components.map(readAsset);
   const refs = assets.flatMap((asset) => (asset.ref ? [asset.ref] : []));
-  if (new Set(refs).size !== refs.length) throw new Error("duplicate CBOM asset reference");
+  if (label(subject["bom-ref"])) refs.push(subject["bom-ref"]);
+  if (new Set(refs).size !== refs.length) throw new Error("duplicate CBOM component reference");
   target.lookupEligible = false;
   target.evidence = {
     kind: "local-cbom",

@@ -193,3 +193,75 @@ test("only exact supported PURLs are record keys", () => {
   assert.equal(report.unresolved.length, invalid.length);
   assert.throws(() => inventory({ lockfileVersion: 1, dependencies: {} }), /v2 or v3/);
 });
+
+test("dynamic versions and malformed releases cannot be queried or receive evidence", () => {
+  const invalid = [
+    "pkg:maven/org.example/core@1.+",
+    "pkg:maven/org.example/core@2.0+",
+    "pkg:nuget/core@2..0",
+    "pkg:npm/core@01.2.3",
+    "pkg:npm/core@1.2.3-beta..1",
+    "pkg:npm/core@1.2.3-01",
+    "pkg:npm/core@1.2.3+meta.",
+    "pkg:npm/core@1.2.3-beta_1",
+  ];
+  const report = inventory(invalid);
+  assert.deepEqual(report.packages, []);
+  assert.equal(report.unresolved.length, invalid.length);
+  for (const purl of invalid) {
+    assert.throws(
+      () =>
+        inventory([purl], [bytes({ ...cbom, metadata: { component: { purl, name: "core" } } })]),
+      /exact/,
+    );
+  }
+  const valid = [
+    "pkg:npm/core@0.1.2-rc.1+build.003",
+    "pkg:maven/org.example/core@2.3.Final",
+    "pkg:golang/example.org/core@v2.1.0+incompatible",
+  ];
+  assert.deepEqual(inventory(valid).unresolved, []);
+});
+
+test("SBOM and local CBOM identities agree with supplied component names and namespaces", () => {
+  const cases = [
+    { purl: first, name: "first", group: "@example" },
+    { purl: second, name: "second" },
+    { purl: "pkg:maven/org.example/core@2.3", name: "core", group: "org.example" },
+    { purl: "pkg:golang/example.com/org/core@v1.2.3", name: "core", group: "example.com/org" },
+    { purl: "pkg:golang/example.com/org/core@v1.2.3", name: "example.com/org/core" },
+    { purl: "pkg:nuget/Example.Core@1.2.3", name: "example.core" },
+    { purl: "pkg:pypi/example-core@1.2.3", name: "Example_Core" },
+    { purl: "pkg:cargo/core@1.2.3", name: "core" },
+    { purl: "pkg:generic/example/core@1.0", name: "core", group: "example" },
+  ];
+  for (const component of cases) {
+    const { purl } = component;
+    const local = (subject: object) => bytes({ ...cbom, metadata: { component: subject } });
+    assert.equal(inventory([purl], [local(component)]).packages[0].status, "detected", purl);
+    for (const mismatch of [
+      { ...component, name: "different" },
+      { ...component, group: "unrelated" },
+      { purl, group: "unrelated" },
+    ]) {
+      const sbom = inventory({ ...cbom, components: [mismatch] });
+      assert.equal(sbom.unresolved.length, 1, purl);
+      assert.throws(() => inventory([purl], [local(mismatch)]), /exact/, purl);
+    }
+  }
+});
+
+test("single-package evidence rejects nested subjects and ambiguous subject references", () => {
+  const subject = cbom.metadata.component;
+  const local = (component: object) =>
+    inventory([second], [bytes({ ...cbom, metadata: { component } })]);
+  assert.throws(
+    () => local({ ...subject, components: [{ type: "library", name: "other", purl: first }] }),
+    /single|nested/,
+  );
+  assert.throws(() => local({ ...subject, "bom-ref": "asset-one" }), /duplicate/);
+  assert.equal(
+    local({ ...subject, components: [], "bom-ref": "package" }).packages[0].status,
+    "detected",
+  );
+});
