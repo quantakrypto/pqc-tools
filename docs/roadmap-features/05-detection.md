@@ -4,10 +4,11 @@ A renamed provider, a multiline call or a constant passed to a Java factory can 
 
 | Language | Additional evidence | Checks that limit noise |
 | --- | --- | --- |
-| Go | Standard library aliases and dot imports, CIRCL X448 and Decred secp256k1 key generation | Exact module paths and method names, with ambiguous dot imports skipped |
+| C | OpenSSL key types passed through local assignments, conditionals and a single integer-argument helper | Follow the context at the call. Keep dynamic and reassigned values unknown. |
+| Go | SSH signer loading, host-key lists, explicit X.509 key formats, standard library aliases and dot imports, CIRCL X448 and Decred secp256k1 key generation | Exact module paths and method names, with ambiguous dot imports skipped |
 | C# | Aliased .NET factories and providers, BouncyCastle ECDSA signers | Separate constructor and factory checks, including namespace and alias overrides |
 | Java, Kotlin and Scala | Immutable string bindings, concatenated literals, simple Java conditionals, Kotlin literal selectors and named curve lookups | Skip conflicting bindings and unresolved expressions. Report distinct alternatives at medium confidence. ML-DSA and SLH-DSA stay out of the DSA rule. |
-| Rust | Imported ring agreement keys and secp256k1 signing or verification | Require a matching import and operation for these forms |
+| Rust | Imported signing types, ring agreement keys and secp256k1 signing or verification | Require a matching import and operation for these forms |
 | Ruby | Signing and verification on a directly assigned OpenSSL EC key | Reassignment invalidates the binding. Keys used for agreement retain the conservative classification. |
 | JavaScript and TypeScript | Multiline Node signatures and renamed signature calls | Resolve aliases from `crypto` and `node:crypto` only, excluding type-only imports and unrelated object methods |
 | C headers | PEM bodies across adjacent quoted lines | Require payload evidence after the marker |
@@ -16,14 +17,14 @@ The new binding checks ignore comments and quoted examples. Code that deliberate
 
 ## Measurements and checks
 
-The unchanged [recall corpus](../validation/recall-benchmark.md) improved from 149 to 169 detections out of 176 expectations across 88 labeled files. Of the 169 detections, 11 lacked a precise family. The overall regression floor is now 95%. The separate tuned corpus matched all 159 expected findings with zero extras. Its 22 negative fixtures stayed clean. These measurements describe the two authored corpora. They do not estimate accuracy on an arbitrary repository.
+The original [recall corpus](../validation/recall-benchmark.md) rose from 149 to 169 and then 176 detections out of 176 expected occurrences. These are file-level matches. Five expectations are covered by unclassified findings. The seven earlier misses were resolved before refining the separate Rust precision fixture's algorithm expectation from unknown to EdDSA for its explicit `ed25519_dalek::{SigningKey}` import. Neither scorer nor recall labels changed how matches are counted.
 
-On Node 24.24.0, the core suite passed 828 tests and 146 focused qScan, Action and MCP checks passed. The TypeScript builds and scoped lint passed. Compiled serial and parallel scans using three workers and 2 KiB chunks produced identical findings and inventories on both corpora. The focused tests include inactive aliases in comments and strings, unrelated imports, ambiguous providers, multiline locations, mixed-use keys and malformed inputs.
+The focused tests cover exact sites, reassignments, mixed EC uses, inactive imports, shadowed names, mutable Ruby registries, comments, quoted examples and malformed input. A caller can supply an application-specific [parser plugin](08-detectors.md) when more precise source semantics are needed.
 
 ```sh
-node --import tsx --test packages/core/test/{source-bindings,benchmark,recall}.test.ts
+node --import tsx --test packages/core/test/{source-bindings,static-factory-names,c-go-options,rust-imports,benchmark,recall}.test.ts
 ```
 
 ## Limits
 
-The scanner does not run source code or build a cross-file symbol table. File-local bindings can miss shadowing, re-exports, dynamic dispatch and provider-specific names. Java and Kotlin literal expressions are bounded to 512 characters. A conditional reports possible choices and cannot establish which one ran. Generic EC key generation remains conservatively classified as agreement-capable when usage is unclear. The seven unmatched labels include such a Java family mismatch, dynamic Java and Ruby names, an indirect C option and two Go SSH uses.
+Static analysis cannot determine every runtime key type or branch. C reports the known options flowing to key generation, and Go keeps a generic signer import unclassified. A Java EC generator receives a medium-confidence signing inference only within a small single-purpose class with an initialized ECDSA signature and no competing key-agreement evidence. Ruby follows limited literal expressions, including join operations on frozen name registries. These checks never run application code.

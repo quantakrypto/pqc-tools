@@ -30,9 +30,9 @@ function commentStyleForFile(file) {
     return "hash";
   return null;
 }
-function skipQuoted(content, i, n, rawBacktick) {
+function skipQuoted(content, i, n, rawBacktick, style) {
   const quote = content[i];
-  if (quote === "'") {
+  if (quote === "'" && style === "c") {
     const limit = Math.min(n, i + 1 + 12);
     let j2 = i + 1;
     while (j2 < limit) {
@@ -66,7 +66,7 @@ function commentSpans(content, style, rawBacktick = false) {
   while (i < n) {
     const c = content[i];
     if (c === '"' || c === "'" || c === "`") {
-      i = skipQuoted(content, i, n, rawBacktick);
+      i = skipQuoted(content, i, n, rawBacktick, style);
       continue;
     }
     if (style === "c" && c === "/" && content[i + 1] === "/") {
@@ -227,7 +227,7 @@ function stringSpans(content, style, rawBacktick = false) {
     }
     if (c === '"' || c === "'" || c === "`") {
       const start = i;
-      const end = skipQuoted(content, i, n, rawBacktick);
+      const end = skipQuoted(content, i, n, rawBacktick, style);
       if (c !== "'" || end > start + 1)
         spans.push([start, end]);
       i = end;
@@ -319,6 +319,74 @@ var init_comments = __esm({
       ".cairo"
     ];
     HASH_LIKE = [".py", ".pyi", ".pyw", ".rb", ".ex", ".exs"];
+  }
+});
+
+// ../core/dist/detectors/source-bindings.js
+function sourceBindings(content, isCode) {
+  const tokens = [];
+  const opens = [];
+  const values = /* @__PURE__ */ new Map();
+  let scope = -1;
+  const close = { ")": "(", "]": "[", "}": "{" };
+  const word = (i) => tokens[i]?.text ?? "";
+  function bind(scope2, name, value2) {
+    const key = scope2 + ":" + name;
+    values.set(key, values.has(key) ? -1 : value2);
+  }
+  for (const part of content.matchAll(/\w+|:=|==|!=|->|\+\+|--|\S/g)) {
+    const code = isCode(part.index);
+    if (!code && (!/["'\x60]/.test(part[0]) || !isCode(part.index - 1)))
+      continue;
+    const i = tokens.length;
+    if (i >= 1e5 || opens.length > 128)
+      return;
+    const text3 = code ? part[0] : "<literal>";
+    const token = { text: text3, scope, offset: part.index, pair: -1 };
+    tokens.push(token);
+    if (text3 === "{" || text3 === "(" || text3 === "[") {
+      opens.push(i);
+      if (text3 === "{")
+        scope = i;
+    } else if (Object.hasOwn(close, text3)) {
+      const start = opens.pop();
+      if (start === void 0 || word(start) !== close[text3])
+        return;
+      token.pair = start;
+      tokens[start].pair = i;
+      if (text3 === "}")
+        scope = tokens[start].scope;
+    } else if (text3 === "=" || text3 === ":=") {
+      const nameAt = word(i - 1) === "string" && word(i - 2) === "]" && word(i - 3) === "[" ? i - 4 : i - 1;
+      const name = word(nameAt);
+      if (!/^[a-zA-Z_]\w*$/.test(name) || [".", "->"].includes(word(nameAt - 1)))
+        continue;
+      if (text3 === "=" && ["{", ";", ")"].includes(word(nameAt - 1))) {
+        for (let outer = tokens[scope]?.scope; outer !== void 0; outer = tokens[outer]?.scope) {
+          if (values.has(outer + ":" + name)) {
+            bind(outer, name, -1);
+            break;
+          }
+        }
+      }
+      bind(scope, name, i + 1);
+    }
+  }
+  if (opens.length)
+    return;
+  function value(i) {
+    const name = word(i);
+    for (let scope2 = tokens[i]?.scope; scope2 !== void 0; scope2 = tokens[scope2]?.scope) {
+      const entry = values.get(scope2 + ":" + name);
+      if (entry !== void 0)
+        return entry < i ? entry : -1;
+    }
+  }
+  return { tokens, word, value, bind };
+}
+var init_source_bindings = __esm({
+  "../core/dist/detectors/source-bindings.js"() {
+    "use strict";
   }
 });
 
@@ -539,9 +607,9 @@ function eachMatch(re, content, onMatch) {
       g.lastIndex++;
   }
 }
-function enclosingObject(content, index, maxSpan = 4e3) {
-  const lo = Math.max(0, index - maxSpan);
-  const hi = Math.min(content.length, index + maxSpan);
+function enclosingObject(content, index, maxSpan2 = 4e3) {
+  const lo = Math.max(0, index - maxSpan2);
+  const hi = Math.min(content.length, index + maxSpan2);
   const stack = [];
   let inStr = false;
   let esc = false;
@@ -691,6 +759,500 @@ var init_cwe = __esm({
   }
 });
 
+// ../core/dist/detectors/go.js
+function goBindings(content, isCode) {
+  const imports = /* @__PURE__ */ new Map();
+  let sshDot = false;
+  let x509Dot = false;
+  let dots = 0;
+  const bare = /* @__PURE__ */ new Map();
+  for (const block of content.matchAll(/\bimport\b\s*(?:\(([^)]{0,16384})\)|([^\r\n]+))/g)) {
+    if (!isCode(block.index))
+      continue;
+    const specs = block[1] ?? block[2];
+    const base = block.index + block[0].length - specs.length - (block[1] !== void 0 ? 1 : 0);
+    for (const spec of specs.matchAll(/(?:^|[;\n])[ \t]*((?:\.|[a-zA-Z_]\w*)?[ \t]*"([^"\r\n]+)")/g)) {
+      const path10 = spec[2];
+      const alias = spec[1].slice(0, spec[1].indexOf('"')).trim();
+      const start = base + spec.index + spec[0].length - spec[1].length;
+      if (!isCode(alias ? start : start - 1))
+        continue;
+      const name = path10.replace(/\/v\d+$/, "").split("/").pop();
+      if (alias && path10 === "crypto/" + name && !imports.has(name))
+        imports.set(name, "");
+      if (alias === "_")
+        continue;
+      if (alias === ".") {
+        dots++;
+        if (path10 === GO_SSH)
+          sshDot = true;
+        if (path10 === "crypto/x509")
+          x509Dot = true;
+        for (const [method, rule2] of Object.entries(GO_CALLS.get(path10) ?? {})) {
+          bare.set(method, bare.has(method) ? void 0 : rule2);
+        }
+      } else {
+        imports.set(alias || name, path10);
+      }
+    }
+  }
+  return { imports, bare, sshDot: sshDot && dots === 1, x509Dot: x509Dot && dots === 1 };
+}
+function dropShadowedAliases(aliases, source) {
+  if (!source)
+    return;
+  const { tokens, word } = source;
+  for (let i = 0; i < tokens.length; i++) {
+    if (!aliases.has(word(i)))
+      continue;
+    if (word(i + 1) === ":=" || word(i - 1) === "var" || (word(i - 1) === "(" || word(i - 1) === ",") && /^[a-zA-Z_*]/.test(word(i + 1)))
+      aliases.delete(word(i));
+  }
+}
+function goSshFindings(file, content, rule2) {
+  const findings = [];
+  if (!content.includes(GO_SSH))
+    return findings;
+  const isCode = codePosition(file, content);
+  const { imports, sshDot } = goBindings(content, isCode);
+  const aliases = new Set([...imports].filter(([, path10]) => path10 === GO_SSH).map(([name]) => name));
+  if (!sshDot && !aliases.size)
+    return findings;
+  const source = sourceBindings(content, isCode);
+  if (!source)
+    return findings;
+  const { tokens, word, value } = source;
+  dropShadowedAliases(aliases, source);
+  function packageMember(i) {
+    return word(i - 1) === "." ? aliases.has(word(i - 2)) && word(i - 3) !== "." : sshDot && word(i - 1) !== "func";
+  }
+  function preferences(start) {
+    let pos = start;
+    if (word(pos) !== "[" && word(pos) !== "append")
+      pos = value(pos) ?? -1;
+    if (pos < 0)
+      return;
+    const appending = word(pos) === "append" && word(pos + 1) === "(";
+    if (appending)
+      pos += 2;
+    if (word(pos) !== "[" || word(pos + 1) !== "]" || word(pos + 2) !== "string" || word(pos + 3) !== "{")
+      return;
+    const families = /* @__PURE__ */ new Set();
+    function constants2(begin, end) {
+      if (end - begin > 256)
+        return false;
+      for (let i = begin; i < end; ) {
+        if (word(i + 1) === ".")
+          i += 2;
+        const family = SSH_ALGORITHMS.get(word(i));
+        if (!family || !packageMember(i))
+          return false;
+        families.add(family);
+        if (++i < end && word(i++) !== ",")
+          return false;
+      }
+      return true;
+    }
+    const close = tokens[pos + 3].pair;
+    if (!constants2(pos + 4, close))
+      return;
+    if (appending && (word(close + 1) !== "," || !constants2(close + 2, tokens[pos - 1].pair)))
+      return;
+    const after = appending ? tokens[pos - 1].pair + 1 : close + 1;
+    if (word(after) === "[" || word(after) === ".")
+      return;
+    return [...families];
+  }
+  for (let i = 0; i < tokens.length; i++) {
+    const { offset: index, text: text3 } = tokens[i];
+    const at = { file, content, index, matchLength: text3.length };
+    if ((text3 === "ParsePrivateKey" || text3 === "ParsePrivateKeyWithPassphrase") && packageMember(i) && word(i + 1) === "(" && tokens[i + 1].pair > i + 2) {
+      findings.push(findingFromRule(rule2, at, {
+        title: "Go SSH signer loading",
+        category: "signature",
+        algorithm: "unknown",
+        message: "Go parses a private key into an SSH signer. The key algorithm depends on the supplied material.",
+        remediation: "Inventory the SSH signing key type and review the migration plan for public-key authentication."
+      }));
+    }
+    if (text3 !== "HostKeyAlgorithms" || word(i + 1) !== ":")
+      continue;
+    const owner = tokens[i].scope - 1;
+    if (word(owner) !== "ClientConfig" || !packageMember(owner))
+      continue;
+    const families = preferences(i + 2);
+    if (!families?.length)
+      continue;
+    findings.push(findingFromRule(rule2, at, {
+      title: "Go SSH host-key algorithm preferences",
+      category: "signature",
+      algorithm: families.length === 1 ? families[0] : "unknown",
+      message: "SSH client configuration permits classical host-key signatures (" + families.join(", ") + "). The negotiated key is unknown.",
+      remediation: "Review supported host-key signature algorithms on both ends of the SSH connection."
+    }));
+  }
+  return findings;
+}
+var RE_GO_SCALAR, RE_GO_TLS_SKIP_VERIFY, RE_GO_TLS_LEGACY_VERSION, RE_GO_JWT_SIGNINGMETHOD, RULE_GO_RSA_KEYGEN, RULE_GO_RSA_ENCRYPT, RULE_GO_RSA_SIGN, RULE_GO_ECDSA, RULE_GO_ECDH, RULE_GO_X25519, RULE_GO_ED25519, RULE_GO_DSA, RULE_GO_RSA_DECRYPT, RULE_GO_RSA_VERIFY, RULE_GO_ECDSA_VERIFY, RULE_GO_ED25519_VERIFY, RULE_GO_ECDH_CLASSIC, RULE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_LEGACY_VERSION, RULE_GO_JWT_SIGNINGMETHOD, RE_GO_X509_PARSE, RULE_GO_X509_PARSE, RULE_GO_X448, RULE_GO_SECP, GO_CALLS, GO_SSH, goDetector, SSH_ALGORITHMS;
+var init_go = __esm({
+  "../core/dist/detectors/go.js"() {
+    "use strict";
+    init_comments();
+    init_source_bindings();
+    init_detect_utils();
+    init_cwe();
+    RE_GO_SCALAR = /\.ScalarMult\s*\(/g;
+    RE_GO_TLS_SKIP_VERIFY = /InsecureSkipVerify:\s*true/g;
+    RE_GO_TLS_LEGACY_VERSION = /MinVersion:\s*tls\.Version(?:TLS1[01]|SSL30)/g;
+    RE_GO_JWT_SIGNINGMETHOD = /\bSigningMethod(RS|PS|ES)(?:256|384|512)\b|\bSigningMethodEdDSA\b/g;
+    RULE_GO_RSA_KEYGEN = {
+      id: "go-rsa-keygen",
+      title: "Go RSA key generation",
+      description: "crypto/rsa GenerateKey / GenerateMultiPrimeKey",
+      category: "kem",
+      severity: "high",
+      confidence: "high",
+      algorithm: "RSA",
+      hndl: true,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Generates a classical RSA key pair (Go), which is not quantum-safe."
+    };
+    RULE_GO_RSA_ENCRYPT = {
+      id: "go-rsa-encrypt",
+      title: "Go RSA public-key encryption",
+      description: "crypto/rsa EncryptOAEP / EncryptPKCS1v15",
+      category: "kem",
+      severity: "high",
+      confidence: "high",
+      algorithm: "RSA",
+      hndl: true,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "RSA public-key encryption (Go) is broken by Shor's algorithm and exposed to harvest-now-decrypt-later."
+    };
+    RULE_GO_RSA_SIGN = {
+      id: "go-rsa-sign",
+      title: "Go RSA signature",
+      description: "crypto/rsa SignPKCS1v15 / SignPSS",
+      category: "signature",
+      severity: "high",
+      confidence: "high",
+      algorithm: "RSA",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Classical RSA signing (Go) is forgeable by a quantum attacker.",
+      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
+    };
+    RULE_GO_ECDSA = {
+      id: "go-ecdsa",
+      title: "Go ECDSA key/signature",
+      description: "crypto/ecdsa GenerateKey / Sign / SignASN1",
+      category: "signature",
+      severity: "high",
+      confidence: "high",
+      algorithm: "ECDSA",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Classical ECDSA (Go) is forgeable by a quantum attacker.",
+      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
+    };
+    RULE_GO_ECDH = {
+      id: "go-ecdh",
+      title: "Go ECDH key exchange",
+      description: "crypto/ecdh P256/P384/P521 key agreement",
+      category: "key-exchange",
+      severity: "high",
+      confidence: "high",
+      algorithm: "ECDH",
+      hndl: true,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Elliptic-curve Diffie-Hellman (Go crypto/ecdh) is broken by Shor's algorithm (harvest-now-decrypt-later)."
+    };
+    RULE_GO_X25519 = {
+      id: "go-x25519",
+      title: "Go X25519 key exchange",
+      description: "crypto/ecdh X25519 key agreement",
+      category: "key-exchange",
+      severity: "medium",
+      confidence: "high",
+      algorithm: "X25519",
+      hndl: true,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "X25519 (Go crypto/ecdh) is modern but still classical key agreement \u2014 harvest-now-decrypt-later."
+    };
+    RULE_GO_ED25519 = {
+      id: "go-ed25519",
+      title: "Go Ed25519 signature",
+      description: "crypto/ed25519 GenerateKey / Sign",
+      category: "signature",
+      severity: "low",
+      confidence: "high",
+      algorithm: "EdDSA",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Ed25519 (Go) is a modern but still classical signature scheme."
+    };
+    RULE_GO_DSA = {
+      id: "go-dsa",
+      title: "Go DSA key/usage",
+      description: "crypto/dsa GenerateKey / GenerateParameters",
+      category: "signature",
+      severity: "high",
+      confidence: "high",
+      algorithm: "DSA",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Classical DSA (Go) is deprecated and forgeable by a quantum attacker.",
+      remediation: "Rotate off DSA and migrate to ML-DSA-65 (FIPS 204)."
+    };
+    RULE_GO_RSA_DECRYPT = {
+      id: "go-rsa-decrypt",
+      title: "Go RSA public-key decryption",
+      description: "crypto/rsa DecryptOAEP / DecryptPKCS1v15",
+      category: "kem",
+      severity: "high",
+      confidence: "high",
+      algorithm: "RSA",
+      hndl: true,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "RSA public-key decryption (Go) recovers data protected by a classical KEM \u2014 harvest-now-decrypt-later exposed."
+    };
+    RULE_GO_RSA_VERIFY = {
+      id: "go-rsa-verify",
+      title: "Go RSA signature verification",
+      description: "crypto/rsa VerifyPKCS1v15 / VerifyPSS",
+      category: "signature",
+      severity: "high",
+      confidence: "high",
+      algorithm: "RSA",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Verifies classical RSA signatures (Go), which are forgeable by a quantum attacker.",
+      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
+    };
+    RULE_GO_ECDSA_VERIFY = {
+      id: "go-ecdsa-verify",
+      title: "Go ECDSA signature verification",
+      description: "crypto/ecdsa Verify / VerifyASN1",
+      category: "signature",
+      severity: "high",
+      confidence: "high",
+      algorithm: "ECDSA",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Verifies classical ECDSA signatures (Go), which are forgeable by a quantum attacker.",
+      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
+    };
+    RULE_GO_ED25519_VERIFY = {
+      id: "go-ed25519-verify",
+      title: "Go Ed25519 signature verification",
+      description: "crypto/ed25519 Verify",
+      category: "signature",
+      severity: "low",
+      confidence: "high",
+      algorithm: "EdDSA",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Verifies Ed25519 signatures (Go) \u2014 modern but still classical and quantum-forgeable."
+    };
+    RULE_GO_ECDH_CLASSIC = {
+      id: "go-ecdh-classic",
+      title: "Go classic EC key agreement (crypto/elliptic)",
+      description: "crypto/elliptic GenerateKey / ScalarMult (pre-1.20 ECDH)",
+      category: "key-exchange",
+      severity: "high",
+      confidence: "medium",
+      algorithm: "ECDH",
+      hndl: true,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Low-level elliptic-curve key agreement (Go crypto/elliptic) is broken by Shor's algorithm (harvest-now-decrypt-later)."
+    };
+    RULE_GO_TLS_SKIP_VERIFY = {
+      id: "go-tls-insecure-skip-verify",
+      title: "Go TLS certificate verification disabled",
+      description: "crypto/tls Config InsecureSkipVerify: true",
+      category: "tls",
+      severity: "high",
+      confidence: "high",
+      hndl: false,
+      cwe: CWE_CERT_VALIDATION,
+      message: "InsecureSkipVerify:true disables TLS certificate verification (Go) \u2014 MITM risk.",
+      remediation: "Remove InsecureSkipVerify:true; verify certificates properly."
+    };
+    RULE_GO_TLS_LEGACY_VERSION = {
+      id: "go-tls-legacy-version",
+      title: "Go legacy TLS version pinned",
+      description: "crypto/tls MinVersion pinned to TLS 1.0/1.1 or SSL 3.0",
+      category: "tls",
+      severity: "medium",
+      confidence: "high",
+      hndl: false,
+      cwe: CWE_WEAK_STRENGTH,
+      message: "MinVersion pins a deprecated TLS/SSL floor (TLS 1.0/1.1 or SSL 3.0) in Go; require TLS 1.3.",
+      remediation: "Set MinVersion: tls.VersionTLS13 and prefer PQC-hybrid key exchange."
+    };
+    RULE_GO_JWT_SIGNINGMETHOD = {
+      id: "go-jwt-signingmethod",
+      title: "Go identifier-form JWT signing method",
+      description: "golang-jwt SigningMethodRS/PS/ES* / SigningMethodEdDSA identifier",
+      category: "signature",
+      severity: "high",
+      confidence: "high",
+      algorithm: "unknown",
+      // representative umbrella; refined per-match (RSA/ECDSA/EdDSA)
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "A classical JWT signature algorithm (Go golang-jwt, identifier form) is used, forgeable by a quantum attacker.",
+      remediation: "ML-DSA-65 (FIPS 204); track IETF PQC JOSE/COSE algorithms"
+    };
+    RE_GO_X509_PARSE = /(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?((?:Parse|Marshal)(?:PKCS1(?:Private|Public)Key|ECPrivateKey|PKCS8PrivateKey|PKIXPublicKey)|ParseCertificates|(?:Parse|Create)Certificate(?:Request)?)\b/g;
+    RULE_GO_X509_PARSE = {
+      id: "go-x509-parse",
+      title: "Go x509 classical key/certificate handling",
+      description: "x509.Parse*/Marshal*/Create* for RSA/EC/PKIX keys and X.509 certificates",
+      category: "certificate",
+      severity: "medium",
+      confidence: "medium",
+      algorithm: "unknown",
+      hndl: false,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "This code parses/marshals classical asymmetric key or X.509 certificate material (x509.*), a quantum forgery/harvest surface.",
+      remediation: "Inventory the key/cert types handled here; plan PQC (ML-DSA) certificate + key migration."
+    };
+    RULE_GO_X448 = {
+      ...RULE_GO_X25519,
+      id: "go-x448",
+      title: "Go X448 key agreement",
+      description: "CIRCL dh/x448 key generation or agreement",
+      algorithm: "X448",
+      message: "CIRCL X448 key agreement is exposed to harvest-now-decrypt-later."
+    };
+    RULE_GO_SECP = {
+      ...RULE_GO_ECDH_CLASSIC,
+      id: "go-secp256k1",
+      title: "Go secp256k1 key generation",
+      description: "Decred secp256k1 private key generation",
+      message: "A secp256k1 private key can be used for ECDSA signatures or ECDH key agreement."
+    };
+    GO_CALLS = /* @__PURE__ */ new Map([
+      [
+        "crypto/rsa",
+        {
+          GenerateKey: RULE_GO_RSA_KEYGEN,
+          GenerateMultiPrimeKey: RULE_GO_RSA_KEYGEN,
+          EncryptOAEP: RULE_GO_RSA_ENCRYPT,
+          EncryptPKCS1v15: RULE_GO_RSA_ENCRYPT,
+          SignPKCS1v15: RULE_GO_RSA_SIGN,
+          SignPSS: RULE_GO_RSA_SIGN,
+          DecryptOAEP: RULE_GO_RSA_DECRYPT,
+          DecryptPKCS1v15: RULE_GO_RSA_DECRYPT,
+          VerifyPKCS1v15: RULE_GO_RSA_VERIFY,
+          VerifyPSS: RULE_GO_RSA_VERIFY
+        }
+      ],
+      [
+        "crypto/ecdsa",
+        {
+          GenerateKey: RULE_GO_ECDSA,
+          Sign: RULE_GO_ECDSA,
+          SignASN1: RULE_GO_ECDSA,
+          Verify: RULE_GO_ECDSA_VERIFY,
+          VerifyASN1: RULE_GO_ECDSA_VERIFY
+        }
+      ],
+      [
+        "crypto/ed25519",
+        { GenerateKey: RULE_GO_ED25519, Sign: RULE_GO_ED25519, Verify: RULE_GO_ED25519_VERIFY }
+      ],
+      ["crypto/dsa", { GenerateKey: RULE_GO_DSA, GenerateParameters: RULE_GO_DSA }],
+      [
+        "crypto/ecdh",
+        { P256: RULE_GO_ECDH, P384: RULE_GO_ECDH, P521: RULE_GO_ECDH, X25519: RULE_GO_X25519 }
+      ],
+      ["crypto/elliptic", { GenerateKey: RULE_GO_ECDH_CLASSIC }],
+      ["github.com/cloudflare/circl/dh/x448", { KeyGen: RULE_GO_X448, Shared: RULE_GO_X448 }],
+      [
+        "github.com/decred/dcrd/dcrec/secp256k1/v4",
+        { GeneratePrivateKey: RULE_GO_SECP, GeneratePrivateKeyFromRand: RULE_GO_SECP }
+      ]
+    ]);
+    GO_SSH = "golang.org/x/crypto/ssh";
+    goDetector = {
+      id: "go-crypto",
+      description: "Classical asymmetric crypto in Go (crypto/rsa, ecdsa, ecdh, ed25519, dsa)",
+      scope: "source",
+      language: "go",
+      rules: [
+        RULE_GO_RSA_KEYGEN,
+        RULE_GO_RSA_ENCRYPT,
+        RULE_GO_RSA_SIGN,
+        RULE_GO_ECDSA,
+        RULE_GO_ECDH,
+        RULE_GO_X25519,
+        RULE_GO_X448,
+        RULE_GO_SECP,
+        RULE_GO_ED25519,
+        RULE_GO_DSA,
+        RULE_GO_RSA_DECRYPT,
+        RULE_GO_RSA_VERIFY,
+        RULE_GO_ECDSA_VERIFY,
+        RULE_GO_ED25519_VERIFY,
+        RULE_GO_ECDH_CLASSIC,
+        RULE_GO_TLS_SKIP_VERIFY,
+        RULE_GO_TLS_LEGACY_VERSION,
+        RULE_GO_JWT_SIGNINGMETHOD,
+        RULE_GO_X509_PARSE
+      ],
+      appliesTo: (f) => hasExtension(f, GO_EXTENSIONS),
+      detect({ file, content }) {
+        const findings = [];
+        const isCode = codePosition(file, content);
+        const add = (re, rule2) => eachMatch(re, content, (m) => isCode(m.index) && findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
+        const { imports, bare, x509Dot } = goBindings(content, isCode);
+        eachMatch(/(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?([A-Z]\w*)\s*\(/g, content, (m) => {
+          const [, name, method] = m;
+          const rule2 = name ? GO_CALLS.get(imports.get(name) ?? "crypto/" + name)?.[method] : bare.get(method);
+          if (!rule2 || !isCode(m.index))
+            return;
+          findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
+        });
+        add(RE_GO_SCALAR, RULE_GO_ECDH_CLASSIC);
+        add(RE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_SKIP_VERIFY);
+        add(RE_GO_TLS_LEGACY_VERSION, RULE_GO_TLS_LEGACY_VERSION);
+        if (content.includes("x509")) {
+          const aliases = new Set([...imports].filter(([, path10]) => path10 === "crypto/x509").map(([name]) => name));
+          if (!imports.has("x509"))
+            aliases.add("x509");
+          dropShadowedAliases(aliases, sourceBindings(content, isCode));
+          eachMatch(RE_GO_X509_PARSE, content, (m) => {
+            const [, name, method] = m;
+            if (!(name ? aliases.has(name) : x509Dot) || !isCode(m.index))
+              return;
+            const algorithm = method.includes("PKCS1") ? "RSA" : method.endsWith("ECPrivateKey") ? "ECDSA" : "unknown";
+            findings.push(findingFromRule(RULE_GO_X509_PARSE, { file, content, index: m.index, matchLength: m[0].length }, { algorithm }));
+          });
+        }
+        eachMatch(RE_GO_JWT_SIGNINGMETHOD, content, (m) => {
+          const algorithm = m[1] === "ES" ? "ECDSA" : m[1] ? "RSA" : "EdDSA";
+          findings.push(findingFromRule(RULE_GO_JWT_SIGNINGMETHOD, { file, content, index: m.index, matchLength: m[0].length }, { algorithm }));
+        });
+        return findings;
+      }
+    };
+    SSH_ALGORITHMS = /* @__PURE__ */ new Map([
+      ["KeyAlgoRSA", "RSA"],
+      ["KeyAlgoRSASHA256", "RSA"],
+      ["KeyAlgoRSASHA512", "RSA"],
+      ["KeyAlgoDSA", "DSA"],
+      ["KeyAlgoED25519", "EdDSA"],
+      ["KeyAlgoSKED25519", "EdDSA"],
+      ["KeyAlgoECDSA256", "ECDSA"],
+      ["KeyAlgoECDSA384", "ECDSA"],
+      ["KeyAlgoECDSA521", "ECDSA"],
+      ["KeyAlgoSKECDSA256", "ECDSA"]
+    ]);
+  }
+});
+
 // ../core/dist/detectors/source.js
 function pushKeygenFinding(findings, rawType, file, content, index, matchLength) {
   const info2 = KEYGEN_INFO[rawType.toLowerCase()];
@@ -756,6 +1318,7 @@ var init_source = __esm({
   "../core/dist/detectors/source.js"() {
     "use strict";
     init_comments();
+    init_go();
     init_detect_utils();
     init_cwe();
     RE_GENERATE_KEYPAIR = /(?<![\w$])generateKeyPair(?:Sync)?\s*\(\s*['"`](rsa-pss|rsa|ec|dsa|dh|x25519|x448|ed25519|ed448)['"`]/g;
@@ -1406,8 +1969,8 @@ var init_source = __esm({
     SSH_LINE_WINDOW = 512;
     RULE_SSH_PUBKEY = {
       id: "ssh-public-key",
-      title: "Classical SSH public key",
-      description: "ssh-rsa / ssh-ed25519 / ssh-dss / ecdsa-sha2-* public keys",
+      title: "SSH public-key authentication",
+      description: "SSH public keys, host-key algorithm preferences and SSH signer loading",
       category: "certificate",
       severity: "low",
       confidence: "medium",
@@ -1415,7 +1978,7 @@ var init_source = __esm({
       hndl: false,
       cwe: CWE_BROKEN_CRYPTO,
       sensitive: true,
-      message: "A classical SSH public key is forgeable by a quantum attacker.",
+      message: "Review SSH public-key authentication and identify the configured signing algorithms.",
       remediation: "Plan migration to PQC-capable SSH: prefer the mlkem768x25519-sha256 KEX (ML-KEM-768 hybrid, OpenSSH 10's default since Apr 2025); sntrup761x25519 is an acceptable interim. Rotate to PQC host keys as they land."
     };
     RULE_CERT_SIG_ALG = {
@@ -1455,6 +2018,8 @@ var init_source = __esm({
       appliesTo: (f) => !hasExtension(f, DOC_EXTENSIONS),
       detect({ file, content }) {
         const findings = [];
+        if (file.toLowerCase().endsWith(".go"))
+          findings.push(...goSshFindings(file, content, RULE_SSH_PUBKEY));
         eachMatch(RE_SSH_PUBKEY, content, (m) => {
           if (!isRealSshKeyOrAlgoList(content, m.index, m[0].length))
             return;
@@ -1808,372 +2373,38 @@ var init_python = __esm({
   }
 });
 
-// ../core/dist/detectors/go.js
-function goBindings(content, isCode) {
-  const imports = /* @__PURE__ */ new Map();
-  const bare = /* @__PURE__ */ new Map();
-  for (const block of content.matchAll(/\bimport\b\s*(?:\(([^)]{0,16384})\)|([^\r\n]+))/g)) {
-    if (!isCode(block.index))
-      continue;
-    const specs = block[1] ?? block[2];
-    const base = block.index + block[0].length - specs.length - (block[1] !== void 0 ? 1 : 0);
-    for (const spec of specs.matchAll(/(?:^|[;\n])[ \t]*((?:\.|[a-zA-Z_]\w*)?[ \t]*"([^"\r\n]+)")/g)) {
-      const path10 = spec[2];
-      const alias = spec[1].slice(0, spec[1].indexOf('"')).trim();
-      const start = base + spec.index + spec[0].length - spec[1].length;
-      if (!isCode(alias ? start : start - 1))
-        continue;
-      const name = path10.replace(/\/v\d+$/, "").split("/").pop();
-      if (alias && path10 === "crypto/" + name && !imports.has(name))
-        imports.set(name, "");
-      if (alias === "_")
-        continue;
-      if (alias === ".") {
-        for (const [method, rule2] of Object.entries(GO_CALLS.get(path10) ?? {})) {
-          bare.set(method, bare.has(method) ? void 0 : rule2);
-        }
-      } else {
-        imports.set(alias || name, path10);
-      }
-    }
-  }
-  return { imports, bare };
-}
-var RE_GO_SCALAR, RE_GO_TLS_SKIP_VERIFY, RE_GO_TLS_LEGACY_VERSION, RE_GO_JWT_SIGNINGMETHOD, RULE_GO_RSA_KEYGEN, RULE_GO_RSA_ENCRYPT, RULE_GO_RSA_SIGN, RULE_GO_ECDSA, RULE_GO_ECDH, RULE_GO_X25519, RULE_GO_ED25519, RULE_GO_DSA, RULE_GO_RSA_DECRYPT, RULE_GO_RSA_VERIFY, RULE_GO_ECDSA_VERIFY, RULE_GO_ED25519_VERIFY, RULE_GO_ECDH_CLASSIC, RULE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_LEGACY_VERSION, RULE_GO_JWT_SIGNINGMETHOD, RE_GO_X509_PARSE, RULE_GO_X509_PARSE, RULE_GO_X448, RULE_GO_SECP, GO_CALLS, goDetector;
-var init_go = __esm({
-  "../core/dist/detectors/go.js"() {
-    "use strict";
-    init_comments();
-    init_detect_utils();
-    init_cwe();
-    RE_GO_SCALAR = /\.ScalarMult\s*\(/g;
-    RE_GO_TLS_SKIP_VERIFY = /InsecureSkipVerify:\s*true/g;
-    RE_GO_TLS_LEGACY_VERSION = /MinVersion:\s*tls\.Version(?:TLS1[01]|SSL30)/g;
-    RE_GO_JWT_SIGNINGMETHOD = /\bSigningMethod(RS|PS|ES)(?:256|384|512)\b|\bSigningMethodEdDSA\b/g;
-    RULE_GO_RSA_KEYGEN = {
-      id: "go-rsa-keygen",
-      title: "Go RSA key generation",
-      description: "crypto/rsa GenerateKey / GenerateMultiPrimeKey",
-      category: "kem",
-      severity: "high",
-      confidence: "high",
-      algorithm: "RSA",
-      hndl: true,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Generates a classical RSA key pair (Go), which is not quantum-safe."
-    };
-    RULE_GO_RSA_ENCRYPT = {
-      id: "go-rsa-encrypt",
-      title: "Go RSA public-key encryption",
-      description: "crypto/rsa EncryptOAEP / EncryptPKCS1v15",
-      category: "kem",
-      severity: "high",
-      confidence: "high",
-      algorithm: "RSA",
-      hndl: true,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "RSA public-key encryption (Go) is broken by Shor's algorithm and exposed to harvest-now-decrypt-later."
-    };
-    RULE_GO_RSA_SIGN = {
-      id: "go-rsa-sign",
-      title: "Go RSA signature",
-      description: "crypto/rsa SignPKCS1v15 / SignPSS",
-      category: "signature",
-      severity: "high",
-      confidence: "high",
-      algorithm: "RSA",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Classical RSA signing (Go) is forgeable by a quantum attacker.",
-      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
-    };
-    RULE_GO_ECDSA = {
-      id: "go-ecdsa",
-      title: "Go ECDSA key/signature",
-      description: "crypto/ecdsa GenerateKey / Sign / SignASN1",
-      category: "signature",
-      severity: "high",
-      confidence: "high",
-      algorithm: "ECDSA",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Classical ECDSA (Go) is forgeable by a quantum attacker.",
-      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
-    };
-    RULE_GO_ECDH = {
-      id: "go-ecdh",
-      title: "Go ECDH key exchange",
-      description: "crypto/ecdh P256/P384/P521 key agreement",
-      category: "key-exchange",
-      severity: "high",
-      confidence: "high",
-      algorithm: "ECDH",
-      hndl: true,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Elliptic-curve Diffie-Hellman (Go crypto/ecdh) is broken by Shor's algorithm (harvest-now-decrypt-later)."
-    };
-    RULE_GO_X25519 = {
-      id: "go-x25519",
-      title: "Go X25519 key exchange",
-      description: "crypto/ecdh X25519 key agreement",
-      category: "key-exchange",
-      severity: "medium",
-      confidence: "high",
-      algorithm: "X25519",
-      hndl: true,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "X25519 (Go crypto/ecdh) is modern but still classical key agreement \u2014 harvest-now-decrypt-later."
-    };
-    RULE_GO_ED25519 = {
-      id: "go-ed25519",
-      title: "Go Ed25519 signature",
-      description: "crypto/ed25519 GenerateKey / Sign",
-      category: "signature",
-      severity: "low",
-      confidence: "high",
-      algorithm: "EdDSA",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Ed25519 (Go) is a modern but still classical signature scheme."
-    };
-    RULE_GO_DSA = {
-      id: "go-dsa",
-      title: "Go DSA key/usage",
-      description: "crypto/dsa GenerateKey / GenerateParameters",
-      category: "signature",
-      severity: "high",
-      confidence: "high",
-      algorithm: "DSA",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Classical DSA (Go) is deprecated and forgeable by a quantum attacker.",
-      remediation: "Rotate off DSA and migrate to ML-DSA-65 (FIPS 204)."
-    };
-    RULE_GO_RSA_DECRYPT = {
-      id: "go-rsa-decrypt",
-      title: "Go RSA public-key decryption",
-      description: "crypto/rsa DecryptOAEP / DecryptPKCS1v15",
-      category: "kem",
-      severity: "high",
-      confidence: "high",
-      algorithm: "RSA",
-      hndl: true,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "RSA public-key decryption (Go) recovers data protected by a classical KEM \u2014 harvest-now-decrypt-later exposed."
-    };
-    RULE_GO_RSA_VERIFY = {
-      id: "go-rsa-verify",
-      title: "Go RSA signature verification",
-      description: "crypto/rsa VerifyPKCS1v15 / VerifyPSS",
-      category: "signature",
-      severity: "high",
-      confidence: "high",
-      algorithm: "RSA",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Verifies classical RSA signatures (Go), which are forgeable by a quantum attacker.",
-      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
-    };
-    RULE_GO_ECDSA_VERIFY = {
-      id: "go-ecdsa-verify",
-      title: "Go ECDSA signature verification",
-      description: "crypto/ecdsa Verify / VerifyASN1",
-      category: "signature",
-      severity: "high",
-      confidence: "high",
-      algorithm: "ECDSA",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Verifies classical ECDSA signatures (Go), which are forgeable by a quantum attacker.",
-      remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
-    };
-    RULE_GO_ED25519_VERIFY = {
-      id: "go-ed25519-verify",
-      title: "Go Ed25519 signature verification",
-      description: "crypto/ed25519 Verify",
-      category: "signature",
-      severity: "low",
-      confidence: "high",
-      algorithm: "EdDSA",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Verifies Ed25519 signatures (Go) \u2014 modern but still classical and quantum-forgeable."
-    };
-    RULE_GO_ECDH_CLASSIC = {
-      id: "go-ecdh-classic",
-      title: "Go classic EC key agreement (crypto/elliptic)",
-      description: "crypto/elliptic GenerateKey / ScalarMult (pre-1.20 ECDH)",
-      category: "key-exchange",
-      severity: "high",
-      confidence: "medium",
-      algorithm: "ECDH",
-      hndl: true,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "Low-level elliptic-curve key agreement (Go crypto/elliptic) is broken by Shor's algorithm (harvest-now-decrypt-later)."
-    };
-    RULE_GO_TLS_SKIP_VERIFY = {
-      id: "go-tls-insecure-skip-verify",
-      title: "Go TLS certificate verification disabled",
-      description: "crypto/tls Config InsecureSkipVerify: true",
-      category: "tls",
-      severity: "high",
-      confidence: "high",
-      hndl: false,
-      cwe: CWE_CERT_VALIDATION,
-      message: "InsecureSkipVerify:true disables TLS certificate verification (Go) \u2014 MITM risk.",
-      remediation: "Remove InsecureSkipVerify:true; verify certificates properly."
-    };
-    RULE_GO_TLS_LEGACY_VERSION = {
-      id: "go-tls-legacy-version",
-      title: "Go legacy TLS version pinned",
-      description: "crypto/tls MinVersion pinned to TLS 1.0/1.1 or SSL 3.0",
-      category: "tls",
-      severity: "medium",
-      confidence: "high",
-      hndl: false,
-      cwe: CWE_WEAK_STRENGTH,
-      message: "MinVersion pins a deprecated TLS/SSL floor (TLS 1.0/1.1 or SSL 3.0) in Go; require TLS 1.3.",
-      remediation: "Set MinVersion: tls.VersionTLS13 and prefer PQC-hybrid key exchange."
-    };
-    RULE_GO_JWT_SIGNINGMETHOD = {
-      id: "go-jwt-signingmethod",
-      title: "Go identifier-form JWT signing method",
-      description: "golang-jwt SigningMethodRS/PS/ES* / SigningMethodEdDSA identifier",
-      category: "signature",
-      severity: "high",
-      confidence: "high",
-      algorithm: "unknown",
-      // representative umbrella; refined per-match (RSA/ECDSA/EdDSA)
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "A classical JWT signature algorithm (Go golang-jwt, identifier form) is used, forgeable by a quantum attacker.",
-      remediation: "ML-DSA-65 (FIPS 204); track IETF PQC JOSE/COSE algorithms"
-    };
-    RE_GO_X509_PARSE = /\bx509\.(?:ParsePKCS1PrivateKey|ParsePKCS8PrivateKey|ParsePKIXPublicKey|ParseECPrivateKey|ParsePKCS1PublicKey|MarshalPKCS1PrivateKey|MarshalPKCS8PrivateKey|MarshalPKIXPublicKey|MarshalECPrivateKey|ParseCertificates?|ParseCertificateRequest|CreateCertificate|CreateCertificateRequest)\b/g;
-    RULE_GO_X509_PARSE = {
-      id: "go-x509-parse",
-      title: "Go x509 classical key/certificate handling",
-      description: "x509.Parse*/Marshal*/Create* for RSA/EC/PKIX keys and X.509 certificates",
-      category: "certificate",
-      severity: "medium",
-      confidence: "medium",
-      algorithm: "unknown",
-      hndl: false,
-      cwe: CWE_BROKEN_CRYPTO,
-      message: "This code parses/marshals classical asymmetric key or X.509 certificate material (x509.*), a quantum forgery/harvest surface.",
-      remediation: "Inventory the key/cert types handled here; plan PQC (ML-DSA) certificate + key migration."
-    };
-    RULE_GO_X448 = {
-      ...RULE_GO_X25519,
-      id: "go-x448",
-      title: "Go X448 key agreement",
-      description: "CIRCL dh/x448 key generation or agreement",
-      algorithm: "X448",
-      message: "CIRCL X448 key agreement is exposed to harvest-now-decrypt-later."
-    };
-    RULE_GO_SECP = {
-      ...RULE_GO_ECDH_CLASSIC,
-      id: "go-secp256k1",
-      title: "Go secp256k1 key generation",
-      description: "Decred secp256k1 private key generation",
-      message: "A secp256k1 private key can be used for ECDSA signatures or ECDH key agreement."
-    };
-    GO_CALLS = /* @__PURE__ */ new Map([
-      [
-        "crypto/rsa",
-        {
-          GenerateKey: RULE_GO_RSA_KEYGEN,
-          GenerateMultiPrimeKey: RULE_GO_RSA_KEYGEN,
-          EncryptOAEP: RULE_GO_RSA_ENCRYPT,
-          EncryptPKCS1v15: RULE_GO_RSA_ENCRYPT,
-          SignPKCS1v15: RULE_GO_RSA_SIGN,
-          SignPSS: RULE_GO_RSA_SIGN,
-          DecryptOAEP: RULE_GO_RSA_DECRYPT,
-          DecryptPKCS1v15: RULE_GO_RSA_DECRYPT,
-          VerifyPKCS1v15: RULE_GO_RSA_VERIFY,
-          VerifyPSS: RULE_GO_RSA_VERIFY
-        }
-      ],
-      [
-        "crypto/ecdsa",
-        {
-          GenerateKey: RULE_GO_ECDSA,
-          Sign: RULE_GO_ECDSA,
-          SignASN1: RULE_GO_ECDSA,
-          Verify: RULE_GO_ECDSA_VERIFY,
-          VerifyASN1: RULE_GO_ECDSA_VERIFY
-        }
-      ],
-      [
-        "crypto/ed25519",
-        { GenerateKey: RULE_GO_ED25519, Sign: RULE_GO_ED25519, Verify: RULE_GO_ED25519_VERIFY }
-      ],
-      ["crypto/dsa", { GenerateKey: RULE_GO_DSA, GenerateParameters: RULE_GO_DSA }],
-      [
-        "crypto/ecdh",
-        { P256: RULE_GO_ECDH, P384: RULE_GO_ECDH, P521: RULE_GO_ECDH, X25519: RULE_GO_X25519 }
-      ],
-      ["crypto/elliptic", { GenerateKey: RULE_GO_ECDH_CLASSIC }],
-      ["github.com/cloudflare/circl/dh/x448", { KeyGen: RULE_GO_X448, Shared: RULE_GO_X448 }],
-      [
-        "github.com/decred/dcrd/dcrec/secp256k1/v4",
-        { GeneratePrivateKey: RULE_GO_SECP, GeneratePrivateKeyFromRand: RULE_GO_SECP }
-      ]
-    ]);
-    goDetector = {
-      id: "go-crypto",
-      description: "Classical asymmetric crypto in Go (crypto/rsa, ecdsa, ecdh, ed25519, dsa)",
-      scope: "source",
-      language: "go",
-      rules: [
-        RULE_GO_RSA_KEYGEN,
-        RULE_GO_RSA_ENCRYPT,
-        RULE_GO_RSA_SIGN,
-        RULE_GO_ECDSA,
-        RULE_GO_ECDH,
-        RULE_GO_X25519,
-        RULE_GO_X448,
-        RULE_GO_SECP,
-        RULE_GO_ED25519,
-        RULE_GO_DSA,
-        RULE_GO_RSA_DECRYPT,
-        RULE_GO_RSA_VERIFY,
-        RULE_GO_ECDSA_VERIFY,
-        RULE_GO_ED25519_VERIFY,
-        RULE_GO_ECDH_CLASSIC,
-        RULE_GO_TLS_SKIP_VERIFY,
-        RULE_GO_TLS_LEGACY_VERSION,
-        RULE_GO_JWT_SIGNINGMETHOD,
-        RULE_GO_X509_PARSE
-      ],
-      appliesTo: (f) => hasExtension(f, GO_EXTENSIONS),
-      detect({ file, content }) {
-        const findings = [];
-        const isCode = codePosition(file, content);
-        const add = (re, rule2) => eachMatch(re, content, (m) => isCode(m.index) && findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
-        const { imports, bare } = goBindings(content, isCode);
-        eachMatch(/(?=[a-zA-Z_])(?<![\w.])(?<!\.\s+)(?:([a-zA-Z_]\w*)\s*\.\s*)?([A-Z]\w*)\s*\(/g, content, (m) => {
-          const [, name, method] = m;
-          const rule2 = name ? GO_CALLS.get(imports.get(name) ?? "crypto/" + name)?.[method] : bare.get(method);
-          if (!rule2 || !isCode(m.index))
-            return;
-          findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }));
-        });
-        add(RE_GO_SCALAR, RULE_GO_ECDH_CLASSIC);
-        add(RE_GO_TLS_SKIP_VERIFY, RULE_GO_TLS_SKIP_VERIFY);
-        add(RE_GO_TLS_LEGACY_VERSION, RULE_GO_TLS_LEGACY_VERSION);
-        add(RE_GO_X509_PARSE, RULE_GO_X509_PARSE);
-        eachMatch(RE_GO_JWT_SIGNINGMETHOD, content, (m) => {
-          const algorithm = m[1] === "ES" ? "ECDSA" : m[1] ? "RSA" : "EdDSA";
-          findings.push(findingFromRule(RULE_GO_JWT_SIGNINGMETHOD, { file, content, index: m.index, matchLength: m[0].length }, { algorithm }));
-        });
-        return findings;
-      }
-    };
-  }
-});
-
 // ../core/dist/detectors/java.js
+function precedingBuilder(content, call, name, isCode) {
+  const start = Math.max(0, call - 1024);
+  const declaration = /\bString\s+(\w+)\s*=\s*(new\s+StringBuilder\s*\([^;{}]{1,512});\s*(?:return\s+|(?:\w+\s+)?\w+\s*=\s*)?$/.exec(content.slice(start, call));
+  if (!declaration || declaration[1] !== name || !isCode(start + declaration.index))
+    return;
+  const expression = declaration[2];
+  if (!/^new\s+StringBuilder\s*\(\s*(?:"[\w./-]*"\s*)?\)(?:\s*\.\s*append\s*\(\s*"[\w./-]+"\s*\))*\s*\.\s*toString\s*\(\s*\)\s*$/.test(expression))
+    return;
+  return [...expression.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join("");
+}
+function signingGenerator(content, isCode) {
+  if (content.length > 32768 || !content.includes("ECGenParameterSpec"))
+    return;
+  if (/\b\w*(?:Agreement|ECDH|ECIES|Exchange|SharedSecret|generateSecret|doPhase|derive|encrypt|decrypt)\w*\b/i.test(content))
+    return;
+  const types = [...content.matchAll(/\b(?:class|record|enum|interface)\s+(\w+)/g)].filter((m) => isCode(m.index));
+  if (types.length !== 1 || !/(?:ECDSA|Signer$|Verifier$|Signatures?$)/i.test(types[0][1]))
+    return;
+  const factories = [
+    ...content.matchAll(/\b(?:KeyPairGenerator|Signature)\s*\.\s*getInstance\s*\(/g)
+  ].filter((m) => isCode(m.index));
+  if (factories.length !== 2 || factories.some((m) => m.index < types[0].index))
+    return;
+  const generator = /\b(?:KeyPairGenerator|var)\s+(\w+)\s*=\s*(KeyPairGenerator\s*\.\s*getInstance\s*\(\s*"EC"\s*\)\s*;\s*\1\s*\.\s*initialize\s*\(\s*new\s+ECGenParameterSpec\s*\(\s*"[\w.-]{1,64}"\s*\)\s*\))/.exec(content);
+  if (!generator || !isCode(generator.index))
+    return;
+  const signature = /\b(?:Signature|var)\s+(\w+)\s*=\s*Signature\s*\.\s*getInstance\s*\(\s*"(?:[\w-]+with)?ECDSA"\s*\)\s*;\s*\1\s*\.\s*init(?:Sign|Verify)\s*\(/.exec(content);
+  if (!signature || !isCode(signature.index))
+    return;
+  return generator.index + generator[0].length - generator[2].length;
+}
 function literalAlgorithm(expr) {
   const parts = expr.split("+").map((p) => p.trim());
   if (!parts.every((p) => /^"[\w./-]+"$/.test(p)))
@@ -2247,7 +2478,7 @@ var init_java = __esm({
     init_comments();
     init_detect_utils();
     init_cwe();
-    RE_JAVA_GETINSTANCE = /\b(KeyPairGenerator|Signature|Cipher|KeyAgreement|KeyFactory)\s*\.\s*getInstance\s*\(\s*(?:"([^"\r\n]+)"|([a-zA-Z_]\w*)(\s*\(\s*\))?)(?=\s*[,)]|$)/g;
+    RE_JAVA_GETINSTANCE = /\b(KeyPairGenerator|Signature|Cipher|KeyAgreement|KeyFactory)\s*\.\s*getInstance\s*\(\s*(?:"([^"\r\n]+)"|([a-zA-Z_]\w*)(?:(\s*\(\s*\))|\s*\.\s*to(?:Upper|Lower)Case\s*\(\s*(?:Locale\.ROOT\s*)?\))?)(?=\s*[,)]|$)/g;
     RE_JAVA_BC = /\bnew\s+(RSAKeyPairGenerator|DSAKeyPairGenerator|ECKeyPairGenerator|ECDSASigner|Ed25519Signer|Ed448Signer|X25519Agreement|X448Agreement|ECDHBasicAgreement|DHBasicAgreement|X25519KeyPairGenerator|X448KeyPairGenerator|Ed25519KeyPairGenerator|Ed448KeyPairGenerator|X448PrivateKeyParameters|RSAEngine|OAEPEncoding)\s*\(/g;
     RE_JAVA_BC_CURVE = /(?<!\bnew\s+)\b(X448KeyPairGenerator|X448Agreement|X448PrivateKeyParameters|X25519KeyPairGenerator|X25519Agreement|Ed448KeyPairGenerator|Ed448Signer|Ed25519KeyPairGenerator|Ed25519Signer)\s*\(/g;
     RE_JAVA_BC_BARE = /(?<!\bnew\s+)\b(RSAKeyPairGenerator|DSAKeyPairGenerator|ECKeyPairGenerator|ECDSASigner|ECDHBasicAgreement|DHBasicAgreement|RSAEngine|OAEPEncoding)\s*\(/g;
@@ -2506,19 +2737,28 @@ var init_java = __esm({
         const findings = [];
         const isCode = codePosition(file, content);
         let bindings;
+        const signingSite = file.toLowerCase().endsWith(".java") ? signingGenerator(content, isCode) : void 0;
         eachMatch(RE_JAVA_GETINSTANCE, content, (m) => {
           if (!isCode(m.index))
             return;
           if (m[3])
             bindings ??= jcaBindings(content, isCode);
-          const algorithms = m[2] ? [m[2]] : bindings?.get(m[3] + (m[4] ? "()" : "")) ?? [];
+          const built = m[3] && !m[4] ? precedingBuilder(content, m.index, m[3], isCode) : void 0;
+          const algorithms = m[2] ? [m[2]] : built ? [built] : bindings?.get(m[3] + (m[4] ? "()" : "")) ?? [];
           const seen = /* @__PURE__ */ new Set();
           for (const alg of algorithms) {
             const rule2 = classifyGetInstance(m[1], alg);
             if (!rule2 || seen.has(rule2.id + rule2.algorithm))
               continue;
             seen.add(rule2.id + rule2.algorithm);
-            findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }, algorithms.length > 1 ? { confidence: "medium" } : {}));
+            findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length }, m.index === signingSite ? {
+              algorithm: "ECDSA",
+              category: "signature",
+              confidence: "medium",
+              hndl: false,
+              title: "Java EC key generation for inferred ECDSA use",
+              message: "ECDSA use is inferred from this class's signature initialization. Confirm whether the generated keys also serve key agreement."
+            } : algorithms.length > 1 || built ? { confidence: "medium" } : {}));
           }
         });
         eachMatch(/\bECNamedCurveTable\s*\.\s*getParameterSpec\s*\(\s*"(?:secp(?:(?:192|224|256)[kr]|(?:384|521)r)1|prime256v1)"\s*\)/g, content, (m) => {
@@ -2820,6 +3060,7 @@ var init_csharp = __esm({
 function rustBindings(content, isCode) {
   const aliases = /* @__PURE__ */ new Map();
   const ring = /* @__PURE__ */ new Set();
+  const signingTypes = /* @__PURE__ */ new Set();
   let secp = false;
   const imports = /\buse\s+([\w:]+)::(?:\{([^}]*)\}|(\w+(?:\s+as\s+\w+)?))\s*;/g;
   for (const m of content.matchAll(imports)) {
@@ -2840,11 +3081,16 @@ function rustBindings(content, isCode) {
       if (crate === "secp256k1" && original === "Secp256k1")
         secp = true;
       const rule2 = RUST_ALIASABLE[crate + "::" + original];
-      if (alias && alias !== original && rule2)
+      if (local === "SigningKey") {
+        signingTypes.add(original === "SigningKey" ? rule2 : void 0);
+      } else if (alias && alias !== original && rule2)
         aliases.set(alias, rule2);
     }
   }
-  return { aliases, ring, secp };
+  const signingKey = signingTypes.size === 1 && ![
+    ...content.matchAll(/\b(?:mod\s+\w+\s*\{|(?:type|struct|enum|trait|union)\s+SigningKey\b)/g)
+  ].some((m) => isCode(m.index)) ? [...signingTypes][0] : void 0;
+  return { aliases, ring, secp, signingKey };
 }
 var RE_RUST_RSA, RE_RUST_ECDSA, RE_RUST_ECDH, RE_RUST_ED25519, RE_RUST_X25519, RE_RUST_X448, RE_RUST_OPENSSL_RSA, RE_RUST_OPENSSL_EC, RE_RUST_OPENSSL_DSA, RE_RUST_OPENSSL_DH, RE_RUST_RING_X25519, RE_RUST_BARE_X25519, RE_RUST_BARE_SIGNINGKEY, RE_RUST_JWT_ALG, RE_RUST_TLS_ACCEPT_INVALID, RE_RUST_TLS_DANGEROUS, RULE_RUST_RSA, RULE_RUST_ECDSA, RULE_RUST_ECDH, RULE_RUST_ED25519, RULE_RUST_X25519, RULE_RUST_X448, RULE_RUST_OPENSSL_RSA, RULE_RUST_OPENSSL_EC, RULE_RUST_OPENSSL_DSA, RULE_RUST_OPENSSL_DH, RULE_RUST_RING_X25519, RULE_RUST_BARE_X25519, RULE_RUST_BARE_SIGNINGKEY, RULE_RUST_JWT_ALGORITHM, RULE_RUST_TLS_ACCEPT_INVALID, RULE_RUST_TLS_DANGEROUS, RUST_ALIASABLE, rustDetector;
 var init_rust = __esm({
@@ -3072,6 +3318,9 @@ var init_rust = __esm({
       "x25519_dalek::StaticSecret": RULE_RUST_X25519,
       "x448::Secret": RULE_RUST_X448,
       "ed25519_dalek::SigningKey": RULE_RUST_ED25519,
+      "p256::ecdsa::SigningKey": RULE_RUST_ECDSA,
+      "p384::ecdsa::SigningKey": RULE_RUST_ECDSA,
+      "k256::ecdsa::SigningKey": RULE_RUST_ECDSA,
       "ed25519_dalek::Keypair": RULE_RUST_ED25519,
       "ed25519_dalek::SecretKey": RULE_RUST_ED25519
     };
@@ -3115,7 +3364,13 @@ var init_rust = __esm({
         add(RE_RUST_OPENSSL_DH, RULE_RUST_OPENSSL_DH);
         add(RE_RUST_RING_X25519, RULE_RUST_RING_X25519);
         add(RE_RUST_BARE_X25519, RULE_RUST_BARE_X25519);
-        add(RE_RUST_BARE_SIGNINGKEY, RULE_RUST_BARE_SIGNINGKEY);
+        const { aliases, ring, secp, signingKey } = rustBindings(content, isCode);
+        add(RE_RUST_BARE_SIGNINGKEY, signingKey ? {
+          ...RULE_RUST_BARE_SIGNINGKEY,
+          algorithm: signingKey.algorithm,
+          title: signingKey.title,
+          message: signingKey.message
+        } : RULE_RUST_BARE_SIGNINGKEY);
         eachMatch(RE_RUST_JWT_ALG, content, (m) => {
           const prefix = m[1];
           const algorithm = prefix === void 0 ? "EdDSA" : prefix === "ES" ? "ECDSA" : "RSA";
@@ -3123,7 +3378,6 @@ var init_rust = __esm({
         });
         add(RE_RUST_TLS_ACCEPT_INVALID, RULE_RUST_TLS_ACCEPT_INVALID);
         add(RE_RUST_TLS_DANGEROUS, RULE_RUST_TLS_DANGEROUS);
-        const { aliases, ring, secp } = rustBindings(content, isCode);
         if (aliases.size || ring.size) {
           eachMatch(/(?<![:\w])(\w+)::(new|random|random_from_rng|generate|from_bytes)\s*\(\s*(?:&\s*(ECDH_P256|ECDH_P384)\b)?/g, content, (m) => {
             const rule2 = ring.has(m[1]) && m[2] === "generate" && m[3] ? RULE_RUST_ECDH : aliases.get(m[1]);
@@ -3140,6 +3394,49 @@ var init_rust = __esm({
 });
 
 // ../core/dist/detectors/ruby.js
+function registryName(content, call, variable, isCode) {
+  const before = content.slice(Math.max(0, call - 512), call);
+  const read = /(?<![\w@.$:])([a-z_]\w*)\s*=\s*([A-Z]\w*)\s*\.\s*fetch\s*\(\s*:(\w+)\s*\)\s*\.\s*join(?:\(\s*\))?[ \t]*(?:\r?\n|;)\s*(?:return\s+|[a-z_]\w*\s*=\s*)?$/.exec(before);
+  if (!read || read[1] !== variable)
+    return;
+  const at = call - read[0].length;
+  if (!isCode(at))
+    return;
+  const start = Math.max(0, at - 8192);
+  const prefix = content.slice(start, at);
+  let literal;
+  let method = false;
+  for (const token of prefix.matchAll(/(?<![\w:.@$])(?:class|module|def|end|[A-Z]\w*)\b/g)) {
+    if (!isCode(start + token.index))
+      continue;
+    if (token[0] === "def") {
+      method = true;
+      continue;
+    }
+    if (token[0] === "class" || token[0] === "module" || token[0] === "end") {
+      if (token[0] !== "end" || !method)
+        literal = void 0;
+      method = false;
+      continue;
+    }
+    if (token[0] !== read[2])
+      continue;
+    const tail = prefix.slice(token.index + token[0].length);
+    if (/^\s*\.\s*fetch\s*\(\s*:\w+\s*\)\s*\.\s*join(?:\(\s*\))?[ \t]*(?=[;\r\n]|$)/.test(tail))
+      continue;
+    literal = method ? void 0 : /^\s*=\s*\{([^{}]{1,2048})\}\s*\.\s*freeze[ \t]*(?=[;\r\n]|$)/.exec(tail)?.[1];
+  }
+  if (!literal)
+    return;
+  const entries = /* @__PURE__ */ new Map();
+  for (const field of literal.replace(/,\s*$/, "").split(",")) {
+    const item = /^\s*(\w+)\s*:\s*%[iw]\[([A-Za-z0-9\s]+)\]\s*$/.exec(field);
+    if (!item || entries.has(item[1]))
+      return;
+    entries.set(item[1], item[2].replace(/\s+/g, ""));
+  }
+  return entries.get(read[3]);
+}
 function ecSignatures(content, isCode) {
   const locals = /* @__PURE__ */ new Map();
   const fields = /* @__PURE__ */ new Map();
@@ -3178,7 +3475,7 @@ function ecSignatures(content, isCode) {
     signing.delete(key);
   return { signing, calls };
 }
-var RE_RB_RSA, RE_RB_EC, RE_RB_DSA, RE_RB_DH, RE_RB_RSA_CRYPT, RE_RB_DH_AGREE, RE_RB_PKEY_READ, RE_RB_ED25519, RE_RB_ED25519_GEM, RE_RB_RBNACL, RE_RB_TLS_VERIFY_NONE, RULE_RB_RSA, RULE_RB_EC, RULE_RB_ECDSA, RULE_RB_DSA, RULE_RB_DH, RULE_RB_RSA_CRYPT, RULE_RB_DH_AGREE, RULE_RB_PKEY_READ, RULE_RB_ED25519, RULE_RB_ED25519_GEM, RULE_RB_RBNACL, RULE_RB_TLS_VERIFY_NONE, rubyDetector;
+var RE_RB_RSA, RE_RB_EC, RE_RB_DSA, RE_RB_DH, RE_RB_RSA_CRYPT, RE_RB_DH_AGREE, RE_RB_PKEY_READ, RE_RB_FACTORY, RE_RB_ED25519_GEM, RE_RB_RBNACL, RE_RB_TLS_VERIFY_NONE, RULE_RB_RSA, RULE_RB_EC, RULE_RB_ECDSA, RULE_RB_DSA, RULE_RB_DH, RULE_RB_RSA_CRYPT, RULE_RB_DH_AGREE, RULE_RB_PKEY_READ, RULE_RB_ED25519, RULE_RB_ED25519_GEM, RULE_RB_X25519, RULE_RB_X448, RULE_RB_RBNACL, RULE_RB_TLS_VERIFY_NONE, KEY_CLASSES, NAMED_KEYS, rubyDetector;
 var init_ruby = __esm({
   "../core/dist/detectors/ruby.js"() {
     "use strict";
@@ -3192,7 +3489,7 @@ var init_ruby = __esm({
     RE_RB_RSA_CRYPT = /\.public_encrypt\b|\.private_decrypt\b/g;
     RE_RB_DH_AGREE = /\bdh_compute_key\s*\(/g;
     RE_RB_PKEY_READ = /\bOpenSSL::PKey\.read\s*\(/g;
-    RE_RB_ED25519 = /\bOpenSSL::PKey\.generate_key\s*\(\s*["']ED25519["']/g;
+    RE_RB_FACTORY = /(?<![\w:.])(?:::)?OpenSSL::PKey\s*\.\s*(generate_key|const_get)\s*\(\s*(?:(["'])(\w+)\2|([a-z_]\w*))\s*(?=[,)])/g;
     RE_RB_ED25519_GEM = /\bEd25519::(?:SigningKey|VerifyKey)\b/g;
     RE_RB_RBNACL = /\bRbNaCl::(?:PrivateKey|Box|GroupElement)\b/g;
     RE_RB_TLS_VERIFY_NONE = /\bOpenSSL::SSL::VERIFY_NONE\b/g;
@@ -3322,6 +3619,26 @@ var init_ruby = __esm({
       message: "Ed25519 signing/verification via the `ed25519` gem \u2014 modern but classical, and forgeable by a quantum attacker.",
       remediation: "ML-DSA-65 (FIPS 204) or SLH-DSA (FIPS 205)"
     };
+    RULE_RB_X25519 = {
+      id: "ruby-x25519",
+      title: "Ruby OpenSSL X25519 key agreement",
+      description: 'OpenSSL::PKey.generate_key("X25519")',
+      category: "key-exchange",
+      severity: "medium",
+      confidence: "high",
+      algorithm: "X25519",
+      hndl: true,
+      cwe: CWE_BROKEN_CRYPTO,
+      message: "Generates an X25519 key for classical key agreement (Ruby/OpenSSL)."
+    };
+    RULE_RB_X448 = {
+      ...RULE_RB_X25519,
+      id: "ruby-x448",
+      title: "Ruby OpenSSL X448 key agreement",
+      description: 'OpenSSL::PKey.generate_key("X448")',
+      algorithm: "X448",
+      message: "Generates an X448 key for classical key agreement (Ruby/OpenSSL)."
+    };
     RULE_RB_RBNACL = {
       id: "ruby-rbnacl",
       title: "Ruby X25519 key agreement (rbnacl)",
@@ -3346,6 +3663,18 @@ var init_ruby = __esm({
       message: "OpenSSL::SSL::VERIFY_NONE disables TLS peer certificate verification (MITM risk).",
       remediation: "Use OpenSSL::SSL::VERIFY_PEER and verify the certificate chain."
     };
+    KEY_CLASSES = /* @__PURE__ */ new Map([
+      ["RSA", RULE_RB_RSA],
+      ["DSA", RULE_RB_DSA],
+      ["EC", RULE_RB_EC],
+      ["DH", RULE_RB_DH]
+    ]);
+    NAMED_KEYS = new Map([
+      ...KEY_CLASSES,
+      ["X25519", RULE_RB_X25519],
+      ["X448", RULE_RB_X448],
+      ["ED25519", RULE_RB_ED25519]
+    ]);
     rubyDetector = {
       id: "ruby-crypto",
       description: "Classical asymmetric crypto in Ruby (OpenSSL::PKey::{RSA,EC,DSA,DH})",
@@ -3361,6 +3690,8 @@ var init_ruby = __esm({
         RULE_RB_DH_AGREE,
         RULE_RB_PKEY_READ,
         RULE_RB_ED25519,
+        RULE_RB_X25519,
+        RULE_RB_X448,
         RULE_RB_ED25519_GEM,
         RULE_RB_RBNACL,
         RULE_RB_TLS_VERIFY_NONE
@@ -3369,9 +3700,9 @@ var init_ruby = __esm({
       detect({ file, content }) {
         const findings = [];
         const add = (re, rule2) => eachMatch(re, content, (m) => findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength: m[0].length })));
+        const isCode = codePosition(file, content);
         add(RE_RB_RSA, RULE_RB_RSA);
         if (content.includes("OpenSSL::PKey::EC.")) {
-          const isCode = codePosition(file, content);
           const { signing, calls } = ecSignatures(content, isCode);
           eachMatch(RE_RB_EC, content, (m) => {
             if (!isCode(m.index))
@@ -3393,7 +3724,25 @@ var init_ruby = __esm({
         add(RE_RB_RSA_CRYPT, RULE_RB_RSA_CRYPT);
         add(RE_RB_DH_AGREE, RULE_RB_DH_AGREE);
         add(RE_RB_PKEY_READ, RULE_RB_PKEY_READ);
-        add(RE_RB_ED25519, RULE_RB_ED25519);
+        eachMatch(RE_RB_FACTORY, content, (m) => {
+          if (!isCode(m.index))
+            return;
+          let matchLength = m[0].length;
+          const byClass = m[1] === "const_get";
+          if (byClass) {
+            const suffix = content.slice(m.index + matchLength, m.index + matchLength + 128);
+            const constructor = /^\)\s*\.\s*(?:new|generate)\s*\(/.exec(suffix);
+            if (!constructor)
+              return;
+            matchLength += constructor[0].length;
+          }
+          const name = m[3] ?? registryName(content, m.index, m[4], isCode);
+          if (!name)
+            return;
+          const rule2 = byClass ? KEY_CLASSES.get(name) : NAMED_KEYS.get(name.toUpperCase());
+          if (rule2)
+            findings.push(findingFromRule(rule2, { file, content, index: m.index, matchLength }, m[4] ? { confidence: "medium" } : {}));
+        });
         add(RE_RB_ED25519_GEM, RULE_RB_ED25519_GEM);
         add(RE_RB_RBNACL, RULE_RB_RBNACL);
         add(RE_RB_TLS_VERIFY_NONE, RULE_RB_TLS_VERIFY_NONE);
@@ -3785,11 +4134,130 @@ var init_elixir = __esm({
   }
 });
 
+// ../core/dist/detectors/c-evp.js
+function evpKeygenTypes(content, isCode) {
+  const matches2 = /* @__PURE__ */ new Map();
+  if (!content.includes("EVP_PKEY_CTX_new_id") || !/\bEVP_PKEY_(?:X25519|X448|RSA|DH)\b/.test(content))
+    return matches2;
+  const source = sourceBindings(content, isCode);
+  if (!source)
+    return matches2;
+  const { tokens, word, value, bind } = source;
+  const macroEnds = /* @__PURE__ */ new Map();
+  const wrappers = /* @__PURE__ */ new Map();
+  const calls = /* @__PURE__ */ new Map();
+  for (let i = 0; i < tokens.length; i++) {
+    if (word(i) === "#" && (word(i + 1) === "define" || word(i + 1) === "undef")) {
+      const start = i + 3;
+      let end2 = start;
+      while (end2 < tokens.length && end2 - start < 32 && !content.slice(tokens[end2 - 1].offset, tokens[end2].offset).includes("\n"))
+        end2++;
+      const simple = word(i + 1) === "define" && end2 > start && end2 - start < 32;
+      bind(-1, word(i + 2), simple ? start : -1);
+      if (simple)
+        macroEnds.set(start, end2);
+    }
+    if (word(i) !== "(" || !/^[a-zA-Z_]\w*$/.test(word(i - 1)))
+      continue;
+    const name = word(i - 1);
+    const end = tokens[i].pair;
+    if (word(end + 1) === "{") {
+      const type = word(i + 1) === "const" ? i + 2 : i + 1;
+      if (word(type) === "int" && end === type + 2 && /[a-zA-Z_]/.test(word(type + 1)))
+        wrappers.set(end + 1, { name, param: word(type + 1) });
+    } else if (word(i - 2) !== "." && word(i - 2) !== "->") {
+      const args = calls.get(name) ?? [];
+      args.push(i);
+      calls.set(name, args);
+    }
+  }
+  function until(start, separator) {
+    for (let i = start; i < start + 32 && i < tokens.length; i++) {
+      if (word(i) === separator)
+        return i;
+      if (word(i) === ";" || word(i) === "{" || word(i) === "}")
+        break;
+    }
+    return -1;
+  }
+  let budget = 0;
+  function resolve3(start, end, followWrapper) {
+    if (++budget > 64 || start < 0 || end <= start || end - start > 32)
+      return;
+    while (word(start) === "(" && tokens[start].pair === end - 1) {
+      start++;
+      end--;
+    }
+    if (end - start !== 1) {
+      const question = until(start, "?");
+      if (question <= start || question >= end)
+        return;
+      const colon = until(question + 1, ":");
+      if (colon <= question || colon >= end)
+        return;
+      const a = resolve3(question + 1, colon, followWrapper);
+      const b = resolve3(colon + 1, end, followWrapper);
+      return a && b ? [.../* @__PURE__ */ new Set([...a, ...b])] : void 0;
+    }
+    const id2 = word(start);
+    if (id2 === "EVP_PKEY_X25519")
+      return ["X25519"];
+    if (id2 === "EVP_PKEY_RSA")
+      return ["RSA"];
+    if (id2 === "EVP_PKEY_DH")
+      return ["DH"];
+    if (id2 === "EVP_PKEY_X448")
+      return ["X448"];
+    const assigned = value(start);
+    if (assigned === -1)
+      return;
+    const param = wrappers.get(tokens[start].scope)?.param;
+    if (assigned !== void 0 && param !== id2)
+      return resolve3(assigned, macroEnds.get(assigned) ?? until(assigned, ";"), followWrapper);
+    if (assigned !== void 0 && tokens[assigned]?.scope === tokens[start].scope)
+      return;
+    if (!followWrapper)
+      return;
+    const wrapper = wrappers.get(tokens[start].scope);
+    if (!wrapper || wrapper.param !== id2)
+      return;
+    const choices2 = /* @__PURE__ */ new Set();
+    for (const open2 of calls.get(wrapper.name) ?? []) {
+      const found = resolve3(open2 + 1, tokens[open2].pair, false);
+      if (!found)
+        return;
+      for (const keyType of found)
+        choices2.add(keyType);
+    }
+    return choices2.size ? [...choices2] : void 0;
+  }
+  for (let i = 0; i < tokens.length; i++) {
+    if (word(i) !== "EVP_PKEY_keygen" || word(i + 1) !== "(" || word(i + 3) !== ",")
+      continue;
+    const ctx = value(i + 2);
+    if (ctx === void 0 || ctx < 0 || word(ctx) !== "EVP_PKEY_CTX_new_id" || word(ctx + 1) !== "(" || word(tokens[ctx + 1].pair + 1) !== ";")
+      continue;
+    budget = 0;
+    const keyTypes = resolve3(ctx + 2, until(ctx + 2, ","), true);
+    if (keyTypes)
+      matches2.set(tokens[i].offset, keyTypes);
+  }
+  return matches2;
+}
+var init_c_evp = __esm({
+  "../core/dist/detectors/c-evp.js"() {
+    "use strict";
+    init_source_bindings();
+  }
+});
+
 // ../core/dist/detectors/c.js
 var RE_C_RSA, RE_C_EC, RE_C_ECDSA, RE_C_ECDH, RE_C_DSA, RE_C_DH, RE_C_EVP_KEYGEN, RE_C_EVP_DERIVE, RE_C_EVP_CRYPT, RE_C_EVP_SIGN, RE_C_SODIUM_BOX, RE_C_SODIUM_SIGN, RE_C_ECDSA_VERIFY, RE_C_RSA_VERIFY, RE_C_RSA_CRYPT, RE_C_TLS_VERSION, RE_C_TLS_VERIFY_NONE, RE_C_MBEDTLS_RSA, RE_C_MBEDTLS_EC, RE_C_MBEDTLS_ECDSA, RE_C_MBEDTLS_ECDH, RE_C_MBEDTLS_DH, RE_C_WOLF_RSA, RE_C_WOLF_ECC, RE_C_WOLF_ECDSA, RE_C_WOLF_ECDH, RE_C_WOLF_DH, RE_C_WOLF_CURVE25519, RE_C_WOLF_ED25519, RULE_C_RSA, RULE_C_EC, RULE_C_ECDSA, RULE_C_ECDH, RULE_C_DSA, RULE_C_DH, RULE_C_EVP_KEYGEN, RULE_C_EVP_DERIVE, RULE_C_EVP_CRYPT, RULE_C_EVP_SIGN, RULE_C_SODIUM_BOX, RULE_C_SODIUM_SIGN, RULE_C_ECDSA_VERIFY, RULE_C_RSA_VERIFY, RULE_C_RSA_CRYPT, RULE_C_TLS_VERSION, RULE_C_TLS_VERIFY_NONE, RULE_C_MBEDTLS_RSA, RULE_C_MBEDTLS_EC, RULE_C_MBEDTLS_ECDSA, RULE_C_MBEDTLS_ECDH, RULE_C_MBEDTLS_DH, RULE_C_WOLF_RSA, RULE_C_WOLF_ECC, RULE_C_WOLF_ECDSA, RULE_C_WOLF_ECDH, RULE_C_WOLF_DH, RULE_C_WOLF_CURVE25519, RULE_C_WOLF_ED25519, cDetector;
 var init_c = __esm({
   "../core/dist/detectors/c.js"() {
     "use strict";
+    init_comments();
+    init_c_evp();
     init_detect_utils();
     init_cwe();
     RE_C_RSA = /\bRSA_generate_key(?:_ex)?\s*\(|\bEVP_RSA_gen\s*\(/g;
@@ -4227,7 +4695,26 @@ var init_c = __esm({
         add(RE_C_ECDH, RULE_C_ECDH);
         add(RE_C_DSA, RULE_C_DSA);
         add(RE_C_DH, RULE_C_DH);
-        add(RE_C_EVP_KEYGEN, RULE_C_EVP_KEYGEN);
+        const isCode = codePosition(file, content);
+        const choices2 = evpKeygenTypes(content, isCode);
+        eachMatch(RE_C_EVP_KEYGEN, content, (m) => {
+          if (!isCode(m.index))
+            return;
+          const at = { file, content, index: m.index, matchLength: m[0].length };
+          const keyTypes = choices2.get(m.index);
+          if (!keyTypes) {
+            findings.push(findingFromRule(RULE_C_EVP_KEYGEN, at));
+            return;
+          }
+          for (const algorithm of keyTypes) {
+            findings.push(findingFromRule(RULE_C_EVP_KEYGEN, at, {
+              algorithm,
+              confidence: "medium",
+              title: "C/OpenSSL EVP key generation (" + algorithm + " option)",
+              message: "This EVP key generation context can select " + algorithm + ". Verify the selected algorithm and key purpose at runtime."
+            }));
+          }
+        });
         const hasKdfCtx = /\bEVP_PKEY_(?:HKDF|SCRYPT|TLS1_PRF)\b/.test(content);
         if (content.includes("EVP_PKEY_derive_set_peer") || !hasKdfCtx) {
           add(RE_C_EVP_DERIVE, RULE_C_EVP_DERIVE);
@@ -9303,23 +9790,57 @@ function choice(value, values, field) {
     throw new Error(`Invalid detector pack ${field}`);
   return value;
 }
-function parseRule(value) {
-  const rule2 = object(value, [
-    "id",
-    "title",
-    "message",
-    "severity",
-    "category",
-    "confidence",
-    "algorithm",
-    "hndl",
-    "remediation",
-    "match",
-    "mode",
-    "ignoreCase"
-  ]);
-  if (typeof rule2.hndl !== "boolean" || rule2.ignoreCase !== void 0 && typeof rule2.ignoreCase !== "boolean")
-    throw new Error("Expected boolean hndl and optional boolean ignoreCase");
+function parseMatch(rule2) {
+  const mode = choice(rule2.mode, ["literal", "token", "call", "sequence"], "mode");
+  if (mode !== "sequence")
+    return { match: text(rule2.match, "match", 128), mode };
+  const parts = rule2.match;
+  if (!Array.isArray(parts) || parts.length < 2 || parts.length > maxTokens)
+    throw new Error("Expected 2 to 24 tokens in a detector sequence");
+  let total = 0;
+  let anchored = false;
+  function literal(value) {
+    const token = text(value, "sequence token", maxTokenLength);
+    if (!identifier.test(token) && !/^\d+$/.test(token) && !punctuation.has(token))
+      throw new Error("Expected a single identifier, number or punctuation token");
+    total += token.length;
+    if (total > 1024)
+      throw new Error("Detector sequence exceeds 1024 literal characters");
+    return token;
+  }
+  const match = Array.from(parts, (value) => {
+    if (typeof value === "string") {
+      const token = literal(value);
+      if (identifier.test(token))
+        anchored = true;
+      return token;
+    }
+    const part = object(value, ["identifier", "oneOf"]);
+    if (Object.keys(part).length !== 1)
+      throw new Error("Expected one sequence operator");
+    if (part.identifier === true)
+      return { identifier: true };
+    const choices2 = part.oneOf;
+    if (!Array.isArray(choices2) || choices2.length < 2 || choices2.length > 8)
+      throw new Error("Expected 2 to 8 literal alternatives in oneOf");
+    const oneOf = Array.from(choices2, literal);
+    if (new Set(rule2.ignoreCase ? oneOf.map(fold) : oneOf).size !== oneOf.length)
+      throw new Error("Duplicate sequence alternative");
+    if (oneOf.every((token) => identifier.test(token)))
+      anchored = true;
+    return { oneOf };
+  });
+  if (!anchored)
+    throw new Error("Detector sequence needs a named identifier or named alternatives");
+  return { match, mode };
+}
+function parsePluginRule(value) {
+  const rule2 = object(value, metadataFields);
+  return parseMetadata(rule2);
+}
+function parseMetadata(rule2) {
+  if (typeof rule2.hndl !== "boolean")
+    throw new Error("Expected boolean hndl");
   return {
     id: id(rule2.id),
     title: text(rule2.title, "title", 120),
@@ -9342,16 +9863,20 @@ function parseRule(value) {
         "unknown"
       ], "algorithm")
     } : {},
-    ...rule2.remediation !== void 0 ? { remediation: text(rule2.remediation, "remediation") } : {},
-    match: text(rule2.match, "match", 128),
-    mode: choice(rule2.mode, ["literal", "token", "call"], "mode"),
+    ...rule2.remediation !== void 0 ? { remediation: text(rule2.remediation, "remediation") } : {}
+  };
+}
+function parseRule(value) {
+  const rule2 = object(value, [...metadataFields, "match", "mode", "ignoreCase"]);
+  if (rule2.ignoreCase !== void 0 && typeof rule2.ignoreCase !== "boolean")
+    throw new Error("Expected boolean ignoreCase");
+  return {
+    ...parseMetadata(rule2),
+    ...parseMatch(rule2),
     ignoreCase: rule2.ignoreCase === true
   };
 }
-function parseDetectorPack(value) {
-  const pack = object(value, ["version", "id", "scope", "extensions", "rules"]);
-  if (pack.version !== 1)
-    throw new Error("Unsupported detector pack version");
+function parsePluginHeader(pack) {
   if (!Array.isArray(pack.extensions) || !pack.extensions.length || pack.extensions.length > 32)
     throw new Error("Expected 1 to 32 detector pack extensions");
   if (!Array.isArray(pack.rules) || !pack.rules.length || pack.rules.length > maxRules)
@@ -9361,14 +9886,23 @@ function parseDetectorPack(value) {
       throw new Error("Invalid detector pack extension");
     return ext2;
   });
+  return {
+    id: id(pack.id),
+    scope: choice(pack.scope, ["source", "config"], "scope"),
+    extensions
+  };
+}
+function parseDetectorPack(value) {
+  const pack = object(value, ["version", "id", "scope", "extensions", "rules"]);
+  if (pack.version !== 1)
+    throw new Error("Unsupported detector pack version");
+  const header = parsePluginHeader(pack);
   const rules = pack.rules.map(parseRule);
   if (new Set(rules.map((rule2) => rule2.id)).size !== rules.length)
     throw new Error("Duplicate detector pack rule id");
   return {
     version: 1,
-    id: id(pack.id),
-    scope: choice(pack.scope, ["source", "config"], "scope"),
-    extensions,
+    ...header,
     rules
   };
 }
@@ -9393,11 +9927,100 @@ function matches(line, needle, mode, from = 0) {
   }
   return -1;
 }
-function compileDetectorPacks(packs, other = []) {
-  if (!packs.length)
-    return [];
-  if (packs.length > 16)
-    throw new Error("At most 16 detector packs may be loaded");
+function compileSequence(parts, ignoreCase, meta) {
+  const masks = /* @__PURE__ */ new Map();
+  let identifiers = 0;
+  for (const [index, part] of parts.entries()) {
+    const bit = 1 << index;
+    if (typeof part !== "string" && "identifier" in part) {
+      identifiers |= bit;
+      continue;
+    }
+    for (const value of typeof part === "string" ? [part] : part.oneOf) {
+      const token = ignoreCase ? fold(value) : value;
+      masks.set(token, (masks.get(token) ?? 0) | bit);
+    }
+  }
+  return {
+    meta,
+    ignoreCase,
+    masks,
+    identifiers,
+    length: parts.length,
+    accept: 1 << parts.length - 1
+  };
+}
+function quotedEnd(content, start, raw) {
+  const quote = content[start];
+  const delimiter = content.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
+  let i = start + delimiter.length;
+  while (i < content.length) {
+    if (content.startsWith(delimiter, i))
+      return i + delimiter.length;
+    if (!raw && content[i] === "\\")
+      i++;
+    i++;
+  }
+  return i;
+}
+function findSequences(rules, file, content, comments, emit) {
+  const window = [];
+  const states = new Uint32Array(rules.length);
+  const reported = new Uint32Array(rules.length);
+  const insensitive = rules.some((r) => r.ignoreCase);
+  const go = /\.go$/i.test(file);
+  const rust = /\.rs$/i.test(file);
+  const lexer = /[\p{ID_Continue}$]+|\?\.|::|->|=>|\S/gu;
+  let line = 1;
+  let start = 0;
+  let nextBreak = content.indexOf("\n");
+  let comment = 0;
+  let slot = 0;
+  let token;
+  while ((token = lexer.exec(content)) !== null) {
+    const offset = token.index;
+    while (comment < comments.length && comments[comment][0] < offset)
+      comment++;
+    if (comments[comment]?.[0] === offset) {
+      lexer.lastIndex = comments[comment++][1];
+      continue;
+    }
+    const value = token[0];
+    if (value === '"' || value === "'" || value === "`") {
+      const lifetime = rust && value === "'" && /[A-Za-z_]/.test(content[offset + 1] ?? "") && content[offset + 2] !== "'";
+      if (!lifetime)
+        lexer.lastIndex = quotedEnd(content, offset, go && value === "`");
+      states.fill(0);
+      continue;
+    }
+    if (value.length > maxTokenLength) {
+      states.fill(0);
+      continue;
+    }
+    while (nextBreak !== -1 && nextBreak < offset) {
+      line++;
+      start = nextBreak + 1;
+      nextBreak = content.indexOf("\n", start);
+    }
+    window[slot] = { offset, line, column: offset - start + 1 };
+    slot = (slot + 1) % maxTokens;
+    const lower = insensitive ? fold(value) : value;
+    const named = identifier.test(value);
+    for (let i = 0; i < rules.length; i++) {
+      const rule2 = rules[i];
+      const mask = (rule2.masks.get(rule2.ignoreCase ? lower : value) ?? 0) | (named ? rule2.identifiers : 0);
+      states[i] = (states[i] << 1 | 1) & mask;
+      if (!(states[i] & rule2.accept))
+        continue;
+      const first = window[(slot + maxTokens - rule2.length) % maxTokens];
+      if (first.line === reported[i] || lexer.lastIndex - first.offset > maxSpan)
+        continue;
+      reported[i] = first.line;
+      emit(rule2.meta, first.line, first.column, line);
+    }
+  }
+}
+function pluginCatalog(other) {
   const existing = [...defaultRegistry.all(), ...other];
   const ids = new Set(existing.map((d) => d.id));
   const rules = /* @__PURE__ */ new Set([
@@ -9409,31 +10032,41 @@ function compileDetectorPacks(packs, other = []) {
     "provenance-repo-unresolved",
     ...existing.flatMap((d) => d.rules?.map((r) => r.id) ?? [])
   ]);
+  return { ids, rules };
+}
+function compileDetectorPacks(packs, other = []) {
+  if (!packs.length)
+    return [];
+  if (packs.length > 16)
+    throw new Error("At most 16 detector packs may be loaded");
+  const { ids, rules } = pluginCatalog(other);
   let total = 0;
   return packs.map((input) => {
     const pack = parseDetectorPack(input);
     if (ids.has(pack.id))
       throw new Error(`Duplicate detector id ${pack.id}`);
     ids.add(pack.id);
-    const compiled = pack.rules.map(({ match, mode, ignoreCase, ...meta }) => {
+    const sequences = [];
+    const compiled = [];
+    const catalog = pack.rules.map(({ match, mode, ignoreCase, ...meta }) => {
       if (rules.has(meta.id))
         throw new Error(`Duplicate rule id ${meta.id}`);
       rules.add(meta.id);
       if (++total > maxRules)
         throw new Error("At most 64 custom rules may be loaded");
-      return {
-        needle: ignoreCase ? fold(match) : match,
-        mode,
-        ignoreCase,
-        meta: { ...meta, sensitive: true }
-      };
+      const fields = { ...meta, sensitive: true };
+      if (mode === "sequence")
+        sequences.push(compileSequence(match, !!ignoreCase, fields));
+      else
+        compiled.push({ needle: ignoreCase ? fold(match) : match, mode, ignoreCase, meta: fields });
+      return fields;
     });
     const insensitive = compiled.some((r) => r.ignoreCase);
     return {
       id: pack.id,
       scope: pack.scope,
       description: `Custom detector ${pack.id}`,
-      rules: compiled.map((rule2) => rule2.meta),
+      rules: catalog,
       appliesTo(file) {
         return pack.extensions.some((ext2) => file.toLowerCase().endsWith(ext2));
       },
@@ -9441,38 +10074,48 @@ function compileDetectorPacks(packs, other = []) {
         const findings = [];
         const style = commentStyleForFile(file);
         const spans = style ? commentSpans(content, style, /\.go$/i.test(file)) : [];
-        const docs = style === "hash" ? pythonDocstringSpans(content) : [];
-        let start = 0;
-        let number = 0;
-        for (const line of content.split("\n")) {
-          number++;
-          const offset = start;
-          start += line.length + 1;
-          const lower = insensitive ? fold(line) : line;
-          for (const rule2 of compiled) {
-            const input2 = rule2.ignoreCase ? lower : line;
-            let index = matches(input2, rule2.needle, rule2.mode);
-            while (index >= 0 && (offsetInSpans(spans, offset + index) || offsetInSpans(docs, offset + index))) {
-              index = matches(input2, rule2.needle, rule2.mode, index + 1);
+        function emit(meta, line, column, endLine = line) {
+          if (findings.length >= 4096)
+            throw new Error("Custom detector exceeded 4096 matches per file");
+          const { id: ruleId, ...fields } = meta;
+          findings.push({
+            ruleId,
+            ...fields,
+            location: { file, line, column, ...endLine !== line ? { endLine } : {} }
+          });
+        }
+        if (sequences.length) {
+          findSequences(sequences, file, content, style ? spans : commentSpans(content, "c"), emit);
+        }
+        if (compiled.length) {
+          const docs = style === "hash" ? pythonDocstringSpans(content) : [];
+          let start = 0;
+          let number = 0;
+          for (const line of content.split("\n")) {
+            number++;
+            const offset = start;
+            start += line.length + 1;
+            const lower = insensitive ? fold(line) : line;
+            for (const rule2 of compiled) {
+              const input2 = rule2.ignoreCase ? lower : line;
+              let index = matches(input2, rule2.needle, rule2.mode);
+              while (index >= 0 && (offsetInSpans(spans, offset + index) || offsetInSpans(docs, offset + index))) {
+                index = matches(input2, rule2.needle, rule2.mode, index + 1);
+              }
+              if (index === -1)
+                continue;
+              emit(rule2.meta, number, index + 1);
             }
-            if (index === -1)
-              continue;
-            if (findings.length >= 4096)
-              throw new Error("Custom detector exceeded 4096 matches per file");
-            const { id: ruleId, ...fields } = rule2.meta;
-            findings.push({
-              ruleId,
-              ...fields,
-              location: { file, line: number, column: index + 1 }
-            });
           }
         }
+        if (sequences.length)
+          findings.sort((a, b) => a.location.line - b.location.line || (a.location.column ?? 1) - (b.location.column ?? 1));
         return findings;
       }
     };
   });
 }
-var maxRules, idPattern;
+var maxRules, idPattern, maxTokens, maxTokenLength, maxSpan, identifier, punctuation, metadataFields;
 var init_plugins = __esm({
   "../core/dist/plugins.js"() {
     "use strict";
@@ -9481,6 +10124,22 @@ var init_plugins = __esm({
     init_dependencies();
     maxRules = 64;
     idPattern = /^[a-z][a-z0-9-]{0,79}$/;
+    maxTokens = 24;
+    maxTokenLength = 128;
+    maxSpan = 4096;
+    identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+    punctuation = /* @__PURE__ */ new Set([..."(){}[]<>,.:;?!+-*/%=&|~^@#", "?.", "::", "->", "=>"]);
+    metadataFields = [
+      "id",
+      "title",
+      "message",
+      "severity",
+      "category",
+      "confidence",
+      "algorithm",
+      "hndl",
+      "remediation"
+    ];
   }
 });
 
@@ -9548,6 +10207,140 @@ var init_version = __esm({
   "../core/dist/version.js"() {
     "use strict";
     VERSION = "0.13.0";
+  }
+});
+
+// ../core/dist/cache.js
+import { createHash } from "node:crypto";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import * as path from "node:path";
+function hashContent(content) {
+  return createHash("sha256").update(content, "utf8").digest("hex");
+}
+function rulesetFingerprint(detectors2, disabledRules, scopes = { source: true, config: true, deps: true }) {
+  const ids = detectors2.map((d) => d.id).sort();
+  const disabled = [...disabledRules ?? []].sort();
+  return JSON.stringify([
+    VERSION,
+    DETECTION_REVISION,
+    ids,
+    disabled,
+    scopes.source,
+    scopes.config,
+    scopes.deps
+  ]);
+}
+async function loadCache(cacheFile, ruleset) {
+  let raw;
+  try {
+    raw = await readFile(cacheFile, "utf8");
+  } catch {
+    return /* @__PURE__ */ new Map();
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return /* @__PURE__ */ new Map();
+  }
+  if (parsed === null || typeof parsed !== "object" || parsed.version !== CACHE_VERSION || parsed.ruleset !== ruleset || typeof parsed.entries !== "object" || parsed.entries === null) {
+    return /* @__PURE__ */ new Map();
+  }
+  const map = /* @__PURE__ */ new Map();
+  for (const [file, entry] of Object.entries(parsed.entries)) {
+    if (entry && typeof entry.hash === "string" && Array.isArray(entry.findings)) {
+      map.set(file, entry);
+    }
+  }
+  return map;
+}
+async function saveCache(cacheFile, ruleset, entries) {
+  const doc = {
+    version: CACHE_VERSION,
+    ruleset,
+    entries: Object.fromEntries(entries)
+  };
+  try {
+    await mkdir(path.dirname(cacheFile), { recursive: true });
+    const tmp = `${cacheFile}.tmp-${process.pid}`;
+    await writeFile(tmp, JSON.stringify(doc), "utf8");
+    const { rename: rename2 } = await import("node:fs/promises");
+    await rename2(tmp, cacheFile);
+  } catch {
+  }
+}
+var CACHE_VERSION, DETECTION_REVISION;
+var init_cache = __esm({
+  "../core/dist/cache.js"() {
+    "use strict";
+    init_version();
+    CACHE_VERSION = 1;
+    DETECTION_REVISION = 2;
+  }
+});
+
+// ../core/dist/trusted-detectors.js
+function pluginFingerprint(plugins) {
+  return hashContent(JSON.stringify(plugins.map(({ id: id2, revision, scope, extensions, rules }) => ({
+    id: id2,
+    revision,
+    scope,
+    extensions,
+    rules
+  }))));
+}
+function compileTrustedDetectors(plugins, other) {
+  if (!plugins.length)
+    return [];
+  const { ids, rules } = pluginCatalog(other);
+  return plugins.map((plugin) => {
+    const { id: id2, extensions, scope } = parsePluginHeader(plugin);
+    if (ids.has(id2))
+      throw new Error(`Duplicate detector id ${id2}`);
+    ids.add(id2);
+    if (typeof plugin.find !== "function" || typeof plugin.revision !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(plugin.revision))
+      throw new Error(`Invalid detector callback or revision for ${id2}`);
+    const metadata = /* @__PURE__ */ new Map();
+    for (const entry of plugin.rules) {
+      const rule2 = parsePluginRule(entry);
+      if (rules.has(rule2.id))
+        throw new Error(`Duplicate rule id ${rule2.id}`);
+      rules.add(rule2.id);
+      metadata.set(rule2.id, { ...rule2, sensitive: true });
+    }
+    return {
+      id: id2,
+      scope,
+      description: `Host detector ${id2}`,
+      rules: [...metadata.values()],
+      appliesTo(file) {
+        return extensions.some((ext2) => file.toLowerCase().endsWith(ext2));
+      },
+      detect({ file, content }) {
+        const findings = [];
+        for (const { ruleId, index, matchLength = 1 } of plugin.find({ file, content })) {
+          const rule2 = metadata.get(ruleId);
+          if (!rule2)
+            throw new Error(`Detector ${id2} returned an undeclared rule`);
+          if (!Number.isSafeInteger(index) || index < 0 || !Number.isSafeInteger(matchLength) || matchLength < 1 || index + matchLength > content.length)
+            throw new Error(`Invalid match bounds from detector ${id2}`);
+          if (findings.length >= 4096)
+            throw new Error(`Detector ${id2} exceeded 4096 matches per file`);
+          const finding = findingFromRule(rule2, { file, content, index, matchLength });
+          delete finding.location.snippet;
+          findings.push(finding);
+        }
+        return findings;
+      }
+    };
+  });
+}
+var init_trusted_detectors = __esm({
+  "../core/dist/trusted-detectors.js"() {
+    "use strict";
+    init_cache();
+    init_detect_utils();
+    init_plugins();
   }
 });
 
@@ -9774,9 +10567,9 @@ var init_inventory_scan = __esm({
 
 // ../core/dist/walk.js
 import { lstat, readdir, stat } from "node:fs/promises";
-import * as path from "node:path";
+import * as path2 from "node:path";
 function toPosix(p) {
-  return p.split(path.sep).join("/");
+  return p.split(path2.sep).join("/");
 }
 function hasGlobMeta(pattern) {
   return /[*?[]/.test(pattern);
@@ -9852,7 +10645,7 @@ function isBinaryPath(rel) {
   const lower = rel.toLowerCase();
   if (lower.endsWith(".min.js"))
     return true;
-  const ext2 = path.posix.extname(lower);
+  const ext2 = path2.posix.extname(lower);
   return BINARY_EXTENSIONS.has(ext2);
 }
 function isKeystorePath(rel) {
@@ -9900,7 +10693,7 @@ async function* walkFilesSized(root, options = {}, onSkip) {
   };
   const rootStat = await stat(root);
   if (rootStat.isFile()) {
-    const name = toPosix(path.basename(root));
+    const name = toPosix(path2.basename(root));
     if ((!options.files || options.files.some((file) => toPosix(file) === name)) && eligiblePath(name, ctx) && withinLimit(name, rootStat.size, ctx)) {
       yield { rel: name, size: rootStat.size };
     }
@@ -9908,13 +10701,13 @@ async function* walkFilesSized(root, options = {}, onSkip) {
   }
   if (options.files) {
     for (const rel of [...new Set(options.files.map(toPosix))].sort()) {
-      if (path.isAbsolute(rel) || rel.split("/").includes("..")) {
+      if (path2.isAbsolute(rel) || rel.split("/").includes("..")) {
         onSkip?.("excluded");
         continue;
       }
       if (!eligiblePath(rel, ctx))
         continue;
-      const file = await sizeFile(path.join(root, rel), rel, ctx);
+      const file = await sizeFile(path2.join(root, rel), rel, ctx);
       if (file)
         yield file;
     }
@@ -9975,7 +10768,7 @@ async function* walkDir(absDir, relDir, ctx) {
   entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   for (const entry of entries) {
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
-    const abs = path.join(absDir, entry.name);
+    const abs = path2.join(absDir, entry.name);
     if (entry.isSymbolicLink()) {
       ctx.onSkip?.("symlinks");
       continue;
@@ -10101,66 +10894,6 @@ var init_walk = __esm({
   }
 });
 
-// ../core/dist/cache.js
-import { createHash } from "node:crypto";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import * as path2 from "node:path";
-function hashContent(content) {
-  return createHash("sha256").update(content, "utf8").digest("hex");
-}
-function rulesetFingerprint(detectors2, disabledRules, scopes = { source: true, config: true, deps: true }) {
-  const ids = detectors2.map((d) => d.id).sort();
-  const disabled = [...disabledRules ?? []].sort();
-  return JSON.stringify([VERSION, ids, disabled, scopes.source, scopes.config, scopes.deps]);
-}
-async function loadCache(cacheFile, ruleset) {
-  let raw;
-  try {
-    raw = await readFile(cacheFile, "utf8");
-  } catch {
-    return /* @__PURE__ */ new Map();
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return /* @__PURE__ */ new Map();
-  }
-  if (parsed === null || typeof parsed !== "object" || parsed.version !== CACHE_VERSION || parsed.ruleset !== ruleset || typeof parsed.entries !== "object" || parsed.entries === null) {
-    return /* @__PURE__ */ new Map();
-  }
-  const map = /* @__PURE__ */ new Map();
-  for (const [file, entry] of Object.entries(parsed.entries)) {
-    if (entry && typeof entry.hash === "string" && Array.isArray(entry.findings)) {
-      map.set(file, entry);
-    }
-  }
-  return map;
-}
-async function saveCache(cacheFile, ruleset, entries) {
-  const doc = {
-    version: CACHE_VERSION,
-    ruleset,
-    entries: Object.fromEntries(entries)
-  };
-  try {
-    await mkdir(path2.dirname(cacheFile), { recursive: true });
-    const tmp = `${cacheFile}.tmp-${process.pid}`;
-    await writeFile(tmp, JSON.stringify(doc), "utf8");
-    const { rename: rename2 } = await import("node:fs/promises");
-    await rename2(tmp, cacheFile);
-  } catch {
-  }
-}
-var CACHE_VERSION;
-var init_cache = __esm({
-  "../core/dist/cache.js"() {
-    "use strict";
-    init_version();
-    CACHE_VERSION = 1;
-  }
-});
-
 // ../core/dist/scope.js
 function scanScope(options) {
   const settings = hashContent(JSON.stringify({
@@ -10169,6 +10902,7 @@ function scanScope(options) {
       config: options.config !== false,
       deps: options.dependencies !== false
     }),
+    ...options.detectorPlugins?.length ? { plugins: pluginFingerprint(options.detectorPlugins) } : {},
     ...options.detectorPacks?.length ? { detectorPacks: options.detectorPacks } : {},
     include: [...new Set(options.include)].sort(),
     exclude: [...new Set(options.exclude)].sort(),
@@ -10188,6 +10922,7 @@ var init_scope = __esm({
   "../core/dist/scope.js"() {
     "use strict";
     init_cache();
+    init_trusted_detectors();
     init_registry();
     init_walk();
   }
@@ -10378,7 +11113,12 @@ async function scanWithFiles(options, enumerated) {
     config: options.config !== false
   };
   const scanMinified = options.scanMinified === true;
-  const custom = compileDetectorPacks(options.detectorPacks ?? [], options.detectors);
+  const packs = compileDetectorPacks(options.detectorPacks ?? [], options.detectors);
+  const trusted = compileTrustedDetectors(options.detectorPlugins ?? [], [
+    ...options.detectors ?? [],
+    ...packs
+  ]);
+  const custom = [...packs, ...trusted];
   const dets = [...resolveDetectors(options), ...custom];
   const rootStat = await stat2(options.root);
   const rootIsFile = rootStat.isFile();
@@ -10391,7 +11131,7 @@ async function scanWithFiles(options, enumerated) {
   const skipped = enumerated ? { ...enumerated.skipped } : emptySkips();
   let skippedMinified = 0;
   const cacheFile = options.cacheFile;
-  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules, scopes) + (custom.length ? hashContent(JSON.stringify(options.detectorPacks)) : "") : "";
+  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules, scopes) + (packs.length ? hashContent(JSON.stringify(options.detectorPacks)) : "") + (options.detectorPlugins?.length ? pluginFingerprint(options.detectorPlugins) : "") : "";
   const cache = cacheFile ? await loadCache(cacheFile, ruleset) : null;
   const incremental = Array.isArray(options.files);
   const nextEntries = cacheFile ? new Map(incremental && cache ? cache : []) : null;
@@ -10463,6 +11203,7 @@ var CODE_ONLY_RULES;
 var init_scan = __esm({
   "../core/dist/scan.js"() {
     "use strict";
+    init_trusted_detectors();
     init_plugins();
     init_coverage();
     init_inventory_scan();
@@ -11115,7 +11856,7 @@ async function scanParallel(options) {
   const startedAt = /* @__PURE__ */ new Date();
   const rootStat = await stat3(options.root);
   const baseDir = rootStat.isFile() ? path4.dirname(options.root) : options.root;
-  if (rootStat.isFile() || options.detectors || options.cacheFile) {
+  if (rootStat.isFile() || options.detectors || options.detectorPlugins?.length || options.cacheFile) {
     return scan(options);
   }
   if (options.detectorPacks)
@@ -13969,7 +14710,7 @@ var init_loop = __esm({
 // ../agent/dist/anthropic.js
 function anthropicClient(config, fetchImpl = fetch) {
   const base = (config.baseURL ?? DEFAULT_BASE).replace(/\/+$/, "");
-  function makeCall(maxTokens) {
+  function makeCall(maxTokens2) {
     return async ({ system, user }) => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), config.timeoutMs ?? 3e4);
@@ -13984,7 +14725,7 @@ function anthropicClient(config, fetchImpl = fetch) {
           },
           body: JSON.stringify({
             model: config.model,
-            max_tokens: maxTokens,
+            max_tokens: maxTokens2,
             temperature: config.temperature ?? 0,
             system,
             messages: [{ role: "user", content: user }]
@@ -14017,7 +14758,7 @@ var init_anthropic = __esm({
 // ../agent/dist/openai.js
 function openAiCompatibleClient(config, fetchImpl = fetch) {
   const base = (config.baseURL ?? DEFAULT_BASE2).replace(/\/+$/, "");
-  function makeCall(maxTokens) {
+  function makeCall(maxTokens2) {
     return async ({ system, user }) => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), config.timeoutMs ?? 3e4);
@@ -14031,7 +14772,7 @@ function openAiCompatibleClient(config, fetchImpl = fetch) {
           },
           body: JSON.stringify({
             model: config.model,
-            max_tokens: maxTokens,
+            max_tokens: maxTokens2,
             temperature: config.temperature ?? 0,
             messages: [
               { role: "system", content: system },
@@ -14840,7 +15581,7 @@ var EXIT = {
   /** Usage error or I/O failure. */
   ERROR: 2
 };
-async function toScanOptions(options) {
+async function toScanOptions(options, hooks) {
   const scanOptions = {
     root: options.path,
     source: options.source,
@@ -14849,6 +15590,8 @@ async function toScanOptions(options) {
     noDefaultIgnores: options.noDefaultIgnores,
     scanMinified: options.scanMinified
   };
+  if (hooks.detectorPlugins?.length)
+    scanOptions.detectorPlugins = hooks.detectorPlugins;
   if (options.detectorPackFiles?.length) {
     if (options.detectorPackFiles.length > 16)
       throw new Error("At most 16 detector packs may be loaded");
@@ -14877,7 +15620,7 @@ async function runQscan(opts, hooks = {}) {
   const options = { ...defaultOptions(), ...opts };
   const scanFn = hooks.scanFn ?? (options.parallel ? scanParallel : scan);
   const resolveChanged = hooks.changedFilesFn ?? changedFiles;
-  const scanOptions = await toScanOptions(options);
+  const scanOptions = await toScanOptions(options, hooks);
   if (options.changed) {
     scanOptions.files = await resolveChanged(options.path, options.since);
   }

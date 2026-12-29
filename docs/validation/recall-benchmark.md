@@ -17,37 +17,39 @@ The [recall corpus](../../packages/core/test/benchmark/recall/) has **88 labeled
 recall = detected / (detected + missed)
 ```
 
-This metric does not measure family accuracy, exact source locations or false positives. Matching by file can also associate a label with a different call of the same family. The [source binding tests](../../packages/core/test/source-bindings.test.ts) check call sites and negative cases independently. The overall `RECALL_FLOOR` is 0.95. The additional `PER_LANGUAGE_FLOOR` checks allow one missed occurrence beyond each language's measured baseline. Each new language needs a floor.
+This metric does not measure family accuracy, exact source locations or false positives. Matching by file can also associate a label with a different call of the same family. The [source binding tests](../../packages/core/test/source-bindings.test.ts) check call sites and negative cases independently. The current corpus checks every labeled occurrence and limits unclassified matches to five. Each new language needs a floor.
 
 ## Current measured results
 
-**169 of 176 detections (96.0%)** include 11 unclassified matches. Seven expectations remain unmatched. The previous run detected 149 of 176 (84.7%). The [detector changes](../roadmap-features/05-detection.md) used the same fixtures, labels and scoring logic.
+**176 of 176 expected occurrences detected.** Five matches rely on the existing unknown-family allowance. This is a fixed-corpus result. The previous runs found 149 and then 169 occurrences. Separate site and negative tests exercise cases the file-level score cannot distinguish.
 
 | Difficulty | Detected | Missed | Recall |
 | --- | ---: | ---: | ---: |
-| Canonical | 36 | 1 | 0.973 |
-| Aliased | 18 | 1 | 0.947 |
+| Canonical | 37 | 0 | 1.000 |
+| Aliased | 19 | 0 | 1.000 |
 | Uncommon | 46 | 0 | 1.000 |
 | Config | 55 | 0 | 1.000 |
-| Adversarial | 14 | 5 | 0.737 |
+| Adversarial | 19 | 0 | 1.000 |
 
 | Language | Detected | Missed | Recall |
 | --- | ---: | ---: | ---: |
-| C | 14 | 1 | 0.933 |
+| C | 15 | 0 | 1.000 |
 | C# | 18 | 0 | 1.000 |
-| Go | 23 | 2 | 0.920 |
-| Java | 25 | 2 | 0.926 |
+| Go | 25 | 0 | 1.000 |
+| Java | 27 | 0 | 1.000 |
 | JavaScript | 22 | 0 | 1.000 |
 | Python | 26 | 0 | 1.000 |
-| Ruby | 23 | 2 | 0.920 |
+| Ruby | 25 | 0 | 1.000 |
 | Rust | 18 | 0 | 1.000 |
 
-## What the false negatives tell us
+## Resolving the seven previous misses
 
-- C passes two possible key types through a shared helper. One generic detection leaves the second choice unmatched.
-- Go builds SSH host key preferences with `append` and passes an unknown key to `ssh.ParsePrivateKey`. Neither operation establishes the presence of a specific SSH public key.
-- Java constructs an RSA identifier through a mutable builder. In the other Java case, an EC generator and an ECDSA verifier are both detected. The generic generator remains classified as ECDH-capable, so only one of the two ECDSA labels matches.
-- Ruby joins symbols from a runtime registry and dispatches through `const_get` or a generic key generator. The scanner does not evaluate those expressions.
+- C tracks possible key types through a shared helper and preserves both X25519 and X448 as options.
+- Go recognizes SSH host-key preferences built with `append` and key parsing by an imported SSH package. The key bytes still determine the signing algorithm.
+- Java resolves bounded literal builder expressions and qualifies a possible EC signing purpose in a dedicated verifier. A mixed or unclear purpose retains conservative treatment.
+- Ruby follows static joins from frozen name registries and bounded literal dispatch through supported OpenSSL factories.
+
+After these changes, both original benchmarks passed before further classification refinements. The separate precision corpus has one corrected family annotation. Its Rust fixture explicitly imports `ed25519_dalek::{SigningKey}`, so the same `rust-signingkey-bare` occurrence now requires `EdDSA`. The recall corpus and both scoring algorithms are unchanged.
 
 ## Earlier improvements
 

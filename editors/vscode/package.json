@@ -3,7 +3,7 @@
   "displayName": "qScan · Post-quantum readiness",
   "publisher": "quantakrypto",
   "description": "Review cryptographic usage, migration guidance and local cryptographic inventory while you edit.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "license": "Apache-2.0",
   "engines": {

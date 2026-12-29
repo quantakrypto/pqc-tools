@@ -2,7 +2,16 @@
 
 Use `qscan src --detector-pack examples/detectors/company.json` for a local wrapper such as `legacySign(data)`. Repeat the flag to combine packs. In the GitHub Action, set `detector-pack` to one JSON file under the workspace. Only explicitly supplied files load. Packs add to the active detector set. They participate in the threshold, baseline, report, inline suppression and disabled rule paths.
 
-For applications, use `parseDetectorPack(value)` before passing `detectorPacks: [pack]` to `scan` or `scanParallel`. Use `compileDetectorPacks([pack])` to inspect their catalog. The existing `detectors` API accepts trusted in-process detector functions when a project needs a parser.
+For applications, use `parseDetectorPack(value)` before passing `detectorPacks: [pack]` to `scan` or `scanParallel`. Use `compileDetectorPacks([pack])` to inspect their catalog. For a full parser, register a [trusted callback](../../packages/core/README.md#registering-trusted-parser-plugins) in the host application. The [TypeScript example](../../examples/detectors/typescript.mjs) uses an abstract syntax tree to identify renamed exports and skip type-only references. Callbacks run in the host process with its privileges. No CLI flag or project file loads executable plugins.
+
+```js
+import { scan } from "@quantakrypto/core";
+import { legacyExports } from "./examples/detectors/typescript.mjs";
+
+const report = await scan({ root: "./src", detectorPlugins: [legacyExports] });
+```
+
+Bump the plugin's `revision` whenever the callback's behavior changes. This invalidates the cache and prevents a new parser from appearing to resolve old findings. Callback results supply validated rule IDs and source offsets. qScan derives the reported locations and omits matched text.
 
 ## Pack format
 

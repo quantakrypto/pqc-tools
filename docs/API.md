@@ -10,7 +10,7 @@ point is internal and may change in a patch. The machine-readable frozen surface
 
 ## @quantakrypto/core
 
-Public entry: `packages/core/src/index.ts` - 240 exported symbols.
+Public entry: `packages/core/src/index.ts` - 243 exported symbols.
 
 | Symbol | Kind | Summary |
 | --- | --- | --- |
@@ -68,7 +68,10 @@ Public entry: `packages/core/src/index.ts` - 240 exported symbols.
 | `DetectorInput` | interface |  |
 | `DetectorLanguage` | type | The programming language / surface a detector targets. `"any"` means the |
 | `DetectorPack` | interface |  |
-| `DetectorPackRule` | interface |  |
+| `DetectorPackRule` | type |  |
+| `DetectorPlugin` | interface | An additive, synchronous analyzer registered directly by a trusted application. |
+| `DetectorPluginMatch` | interface |  |
+| `DetectorPluginRule` | type |  |
 | `DetectorRegistry` | class | An ordered, id-indexed collection of detectors. Registration order is |
 | `DetectorScope` | type | Which logical scope a detector belongs to. Drives the source/config scope |
 | `EvidenceFinding` | interface | Stable per-finding record for the evidence body (deterministic per commit). |
