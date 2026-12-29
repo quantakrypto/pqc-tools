@@ -20,7 +20,7 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `AlgorithmFamily` | type | Classical asymmetric algorithm families that are not quantum-safe. |
 | `AssetExposure` | interface | Per-asset rollup for the repo summary. |
 | `BASELINE_VERSION` | const | Current on-disk baseline schema version. |
-| `Baseline` | interface | The on-disk baseline shape: a version tag and a set of fingerprints. |
+| `Baseline` | interface | Versioned accepted fingerprints with optional occurrence counts. |
 | `BudgetExceededError` | class | Thrown when a scan exceeds its `maxFiles` / `maxBytes` work budget mid-walk. |
 | `CLASSIFICATION_SENSITIVITY` | const | Data-sensitivity weight (S) per classification. |
 | `CONFIDENCE_WEIGHT` | const | Crypto-vulnerability weight (V) scaled by detector confidence. |
@@ -151,9 +151,9 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `VerifyReadinessResult` | interface | The result of {@link verifyReadinessReport}. |
 | `VerifyResult` | interface | Result of {@link verifyFix}: the findings that remain, and whether the |
 | `VulnerableDependency` | interface | A known quantum-vulnerable dependency entry. |
-| `applyBaseline` | function | Split findings into those NOT in the baseline (`newFindings`) and those that |
+| `applyBaseline` | function | Consume each occurrence once, preserving input order in each partition. |
 | `assertKnownMandates` | function | Validate mandate ids loudly, matching `parseCryptoPolicy`'s fail-loud |
-| `baselineFromFindings` | function | Build a {@link Baseline} from a set of findings (deduped, sorted). |
+| `baselineFromFindings` | function | Build a deterministic baseline without losing repeated occurrences. |
 | `buildContext` | function | Build the redacted context for `finding` at `level`. `fileContent` is the full |
 | `buildCryptoAgilityManifest` | function | Build a crypto-agility manifest from a scan result. Pure: every runtime input |
 | `buildInventory` | function | Build the full inventory (counts + HNDL + score) from a set of findings. |
@@ -176,7 +176,7 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `evaluateMandates` | function | Evaluate findings against the selected mandates as of `now`. Unknown mandate |
 | `findingFingerprint` | function | Identity key for a finding's exposure. Prefers a `finding.fingerprint` field |
 | `findingScope` | function | The scope a finding belongs to. Dependency findings (from the manifest |
-| `fingerprintFinding` | function | Stable, line-INSENSITIVE fingerprint of a finding: the hex SHA-256 of |
+| `fingerprintFinding` | function | Source fingerprints survive line shifts, reformatting and v1 migration. |
 | `formatProfileGuidance` | function | Per-family migration targets tailored to a selected {@link StandardsProfile} |
 | `formatSummary` | function | Render a human-readable summary of a scan result. Colour is off by default; |
 | `formatTierGuidance` | function | Per-family migration targets for a CNSA security tier — surfaces the otherwise |
@@ -187,7 +187,7 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `isBinaryPath` | function | True if the file's extension marks it as binary / non-text. |
 | `isManifestFile` | function | True if a file path looks like a manifest we can parse for dependencies. |
 | `languageToExtension` | function | Map a language name (or a bare extension) to a source extension whose |
-| `loadBaseline` | function | Load a baseline from disk. Returns an empty baseline (rather than throwing) |
+| `loadBaseline` | function | Missing or malformed files suppress nothing by default. |
 | `loadConfig` | function | Load a `quantakrypto.config.json` for a scan. |
 | `loadHndlMap` | function | Load and validate the `hndl.yml` for a scan. By default reads |
 | `looksMinified` | function | Heuristic content check for machine-minified / generated files with no |
@@ -205,7 +205,7 @@ Public entry: `packages/core/src/index.ts` - 211 exported symbols.
 | `remediationForTier` | function | Tier-aware remediation. Returns the base family remediation plus the |
 | `renderPreflight` | function | Render the exact payload text a `--dry-run` preflight would send. |
 | `sarifLevel` | function | Map our severity to a SARIF 2.1.0 result level. |
-| `saveBaseline` | function | Write a baseline derived from the given findings to disk as pretty JSON |
+| `saveBaseline` | function | Write a baseline derived from the given findings as pretty JSON. |
 | `scaffoldHndlYaml` | function | Scaffold an `hndl.yml` document seeded from a scan's findings. Config-scope, |
 | `scan` | function | Recursively scan a directory (or single file, or explicit file list) for |
 | `scanAdvisories` | function | Scan `root` for dependency security advisories by shelling out to each present |
@@ -360,7 +360,7 @@ Public entry: `packages/sieve/src/index.ts` - 49 exported symbols.
 | `TimeoutError` | class | Thrown when a request exceeds its timeout. |
 | `Vector` | type | Any normalized vector. |
 | `VectorSet` | interface | Result of scanning a vectors directory. |
-| `Verdict` | type | PASS / FAIL are verdicts on the implementation; ERROR means it never ran. |
+| `Verdict` | type | PASS / FAIL are verdicts on the implementation; ERROR means no assessment was possible. |
 | `asDsaSizes` | function | Narrowing helper: DSA size record or `undefined`. |
 | `asKemSizes` | function | Narrowing helper: KEM size record or `undefined`. |
 | `asSignatureSizes` | function | Narrowing helper: any signature-family size record (ML-DSA or SLH-DSA) or |

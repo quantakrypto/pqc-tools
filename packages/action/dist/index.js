@@ -65,7 +65,7 @@ function inventoryFile(file, content) {
       };
       entry.count += 1;
       if (entry.locations.length < MAX_LOCATIONS) {
-        entry.locations.push({ file, line: lineOf(content, start), snippet: m[0] });
+        entry.locations.push({ file, line: lineOf(content, start) });
       }
       byAlgorithm.set(p.algorithm, entry);
     }
@@ -119,8 +119,32 @@ var init_inventory_scan = __esm({
       // reader most wants confirmed. Named separately from bare ML-KEM because the
       // classical half is the point.
       {
-        re: /\bX25519(?:ML)?KEM768\b|\bX25519_?KYBER768\b|\bsecp256r1mlkem768\b/gi,
+        re: /\bX25519MLKEM768\b/gi,
         algorithm: "X25519MLKEM768 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bX25519KEM768\b/gi,
+        algorithm: "X25519KEM768 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bX25519_?Kyber768\b/gi,
+        algorithm: "X25519Kyber768 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bSecP256r1MLKEM768\b/gi,
+        algorithm: "SecP256r1MLKEM768 (hybrid)",
+        kind: "key-agreement",
+        posture: "quantum-safe"
+      },
+      {
+        re: /\bSecP384r1MLKEM1024\b/gi,
+        algorithm: "SecP384r1MLKEM1024 (hybrid)",
         kind: "key-agreement",
         posture: "quantum-safe"
       },
@@ -291,7 +315,7 @@ var init_remediation = __esm({
       }
     };
     STATEFUL_HBS_NOTE = "For firmware / secure-boot signing, the stateful hash-based signatures LMS, XMSS and HSS (NIST SP 800-208) are approved alternatives to ML-DSA, but they are STATEFUL: the signer must never reuse a one-time key index. Use only with rigorous state management; otherwise prefer stateless ML-DSA (FIPS 204) or SLH-DSA (FIPS 205).";
-    PQC_TRANSITION_NOTE = "Migration urgency: NIST IR 8547 deprecates classical public-key crypto after 2030 and disallows it after 2035 \u2014 long-lived (harvest-now-decrypt-later) data must move sooner. Standards to track: HQC (NIST's code-based backup KEM, selected March 2025; draft FIPS expected ~2026) as a diversity hedge against ML-KEM; FN-DSA / Falcon (draft FIPS 206) for compact lattice signatures; and X-Wing (X25519 + ML-KEM-768) for HPKE-style hybrid encryption.";
+    PQC_TRANSITION_NOTE = "Migration urgency: NIST IR 8547 deprecates classical public-key crypto after 2030 and disallows it after 2035 \u2014 long-lived (harvest-now-decrypt-later) data must move sooner. Standards to track: HQC (NIST's code-based backup KEM, selected March 2025), FN-DSA / Falcon (FIPS 206 in development) for compact lattice signatures, and X-Wing (X25519 + ML-KEM-768) for HPKE-style hybrid encryption.";
   }
 });
 
@@ -1677,24 +1701,52 @@ function looksMinified(content) {
   const avgLine = sample.length / lines;
   return avgLine > 1e3;
 }
-async function* walkFiles(root, options = {}) {
-  for await (const f of walkFilesSized(root, options))
-    yield f.rel;
-}
-async function* walkFilesSized(root, options = {}) {
-  const include = options.include ?? [];
-  const exclude = options.exclude ?? [];
-  const maxFileSize = options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE;
-  const ignores = options.noDefaultIgnores ? [] : DEFAULT_IGNORES;
+async function* walkFilesSized(root, options = {}, onUnreadable) {
+  const ctx = {
+    include: options.include ?? [],
+    exclude: options.exclude ?? [],
+    maxFileSize: options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE,
+    ignores: options.noDefaultIgnores ? [] : DEFAULT_IGNORES,
+    scanMinified: options.scanMinified === true
+  };
   const rootStat = await stat(root);
   if (rootStat.isFile()) {
     const name = toPosix(path.basename(root));
-    if (!isBinaryPath(name) && isIncluded(name, include) && passesSizeLimit(name, rootStat.size, maxFileSize)) {
+    if ((!options.files || options.files.some((file) => toPosix(file) === name)) && eligiblePath(name, ctx) && passesSizeLimit(name, rootStat.size, ctx.maxFileSize)) {
       yield { rel: name, size: rootStat.size };
     }
     return;
   }
-  yield* walkDir(root, "", { include, exclude, maxFileSize, ignores });
+  if (options.files) {
+    for (const rel of [...new Set(options.files.map(toPosix))].sort()) {
+      if (!eligiblePath(rel, ctx))
+        continue;
+      const file = await sizeFile(path.join(root, rel), rel, ctx.maxFileSize, onUnreadable);
+      if (file)
+        yield file;
+    }
+    return;
+  }
+  yield* walkDir(root, "", ctx);
+}
+function eligiblePath(rel, ctx) {
+  if (isExcluded(rel, ctx.exclude) || !isIncluded(rel, ctx.include))
+    return false;
+  if (isManifestFile(rel))
+    return true;
+  if (isGeneratedPath(rel))
+    return ctx.scanMinified;
+  return !isBinaryPath(rel);
+}
+async function sizeFile(abs, rel, maxFileSize, onUnreadable) {
+  try {
+    const { size } = await stat(abs);
+    if (passesSizeLimit(rel, size, maxFileSize))
+      return { rel, size };
+  } catch {
+    onUnreadable?.();
+  }
+  return void 0;
 }
 function passesSizeLimit(rel, size, maxFileSize) {
   if (isManifestFile(rel))
@@ -1723,27 +1775,11 @@ async function* walkDir(absDir, relDir, ctx) {
       yield* walkDir(abs, rel, ctx);
       continue;
     }
-    if (!entry.isFile())
+    if (!entry.isFile() || !eligiblePath(rel, ctx))
       continue;
-    if (isExcluded(rel, ctx.exclude))
-      continue;
-    if (!isIncluded(rel, ctx.include))
-      continue;
-    const manifest = isManifestFile(rel);
-    if (!manifest && isBinaryPath(rel))
-      continue;
-    if (!manifest && isGeneratedPath(rel))
-      continue;
-    let size;
-    try {
-      const s = await stat(abs);
-      if (!passesSizeLimit(rel, s.size, ctx.maxFileSize))
-        continue;
-      size = s.size;
-    } catch {
-      continue;
-    }
-    yield { rel, size };
+    const file = await sizeFile(abs, rel, ctx.maxFileSize);
+    if (file)
+      yield file;
   }
 }
 var DEFAULT_IGNORES, DEFAULT_MAX_FILE_SIZE, BINARY_EXTENSIONS, GLOB_CACHE, KEYSTORE_EXTENSIONS, GENERATED_PATH_RE, MANIFEST_MAX_BYTES;
@@ -2143,10 +2179,10 @@ import * as path2 from "node:path";
 function hashContent(content) {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
-function rulesetFingerprint(detectors2, disabledRules) {
+function rulesetFingerprint(detectors2, disabledRules, scopes = { source: true, config: true, deps: true }) {
   const ids = detectors2.map((d) => d.id).sort();
   const disabled = [...disabledRules ?? []].sort();
-  return `v${VERSION}|d:${ids.join(",")}|x:${disabled.join(",")}`;
+  return JSON.stringify([VERSION, ids, disabled, scopes.source, scopes.config, scopes.deps]);
 }
 async function loadCache(cacheFile, ruleset) {
   let raw;
@@ -9570,6 +9606,17 @@ function readinessScore(findings) {
   }
   return Math.max(0, Math.min(100, Math.round(100 * Math.exp(-penalty / SCORE_SCALE))));
 }
+function coordinates({ file, line, column, endLine }) {
+  return {
+    file,
+    line,
+    ...column !== void 0 ? { column } : {},
+    ...endLine !== void 0 ? { endLine } : {}
+  };
+}
+function reportAssets(assets) {
+  return assets.map((asset) => ({ ...asset, locations: asset.locations.map(coordinates) }));
+}
 function buildInventory(findings, assets) {
   const byAlgorithm = {};
   const byCategory = {};
@@ -9600,7 +9647,7 @@ function buildInventory(findings, assets) {
     // The classical half comes from the findings themselves: they already carry
     // the algorithm, the file and the line, so the vulnerable side of the
     // inventory is free. `assets` supplies the half findings cannot see.
-    assets: mergeAssets([assets ?? [], assetsFromFindings(findings)])
+    assets: mergeAssets([reportAssets(assets ?? []), assetsFromFindings(findings)])
   };
 }
 function assetsFromFindings(findings) {
@@ -9616,7 +9663,7 @@ function assetsFromFindings(findings) {
       kind: kindOf[f.category] ?? "other",
       posture: "quantum-vulnerable",
       count: 1,
-      locations: [f.location]
+      locations: [coordinates(f.location)]
     }
   ]));
 }
@@ -9694,57 +9741,47 @@ function detectFile(file, content, dets, toggles, disabledRules) {
   return out;
 }
 async function scan(options) {
+  return scanWithFiles(options);
+}
+async function scanWithFiles(options, enumerated) {
   const startedAt = /* @__PURE__ */ new Date();
-  const doSource = options.source !== false;
-  const doDeps = options.dependencies !== false;
-  const doConfig = options.config !== false;
+  const scopes = {
+    source: options.source !== false,
+    deps: options.dependencies !== false,
+    config: options.config !== false
+  };
   const scanMinified = options.scanMinified === true;
   const dets = resolveDetectors(options);
   const rootStat = await stat2(options.root);
   const rootIsFile = rootStat.isFile();
   const baseDir = rootIsFile ? path3.dirname(options.root) : options.root;
-  const singleFileName = rootIsFile ? path3.basename(options.root) : null;
   const findings = [];
   const assetsPerFile = [];
   let filesScanned = 0;
   let analyzedFiles = 0;
   let bytesScanned = 0;
-  let unreadable = 0;
+  let unreadable = enumerated?.unreadable ?? 0;
   let skippedMinified = 0;
   const cacheFile = options.cacheFile;
-  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules) : "";
+  const ruleset = cacheFile ? rulesetFingerprint(dets, options.disabledRules, scopes) : "";
   const cache = cacheFile ? await loadCache(cacheFile, ruleset) : null;
   const incremental = Array.isArray(options.files);
   const nextEntries = cacheFile ? new Map(incremental && cache ? cache : []) : null;
   const signal = options.signal;
   const maxFiles = options.maxFiles;
   const maxBytes = options.maxBytes;
-  const relPaths = options.files ? filterExplicitFiles(options.files, options) : walkFiles(options.root, {
-    include: options.include,
-    exclude: options.exclude,
-    noDefaultIgnores: options.noDefaultIgnores,
-    maxFileSize: options.maxFileSize
+  const files = enumerated?.files ?? walkFilesSized(options.root, options, () => {
+    unreadable += 1;
   });
-  for await (const rel of relPaths) {
+  for await (const { rel: reportedPath } of files) {
     if (signal?.aborted)
       throw new AbortError();
     if (typeof maxFiles === "number" && filesScanned >= maxFiles) {
       throw new BudgetExceededError(`maxFiles budget exceeded (limit: ${maxFiles}).`);
     }
-    const absPath = singleFileName ? options.root : path3.join(baseDir, ...rel.split("/"));
-    const reportedPath = singleFileName ? toPosix(rel) : rel;
+    const absPath = path3.join(baseDir, reportedPath);
     options.onFile?.(reportedPath);
     const keystore = isKeystorePath(reportedPath);
-    if (keystore) {
-      try {
-        const { size } = await stat2(absPath);
-        if (size > (options.maxFileSize ?? DEFAULT_MAX_FILE_SIZE))
-          continue;
-      } catch {
-        unreadable += 1;
-        continue;
-      }
-    }
     let content;
     try {
       content = await readFile2(absPath, keystore ? "latin1" : "utf8");
@@ -9767,10 +9804,10 @@ async function scan(options) {
     if (cache && nextEntries) {
       const hash = hashContent(content);
       const hit = cache.get(reportedPath);
-      fileFindings = hit && hit.hash === hash ? hit.findings : detectFile(reportedPath, content, dets, { source: doSource, config: doConfig, deps: doDeps }, options.disabledRules);
+      fileFindings = hit && hit.hash === hash ? hit.findings : detectFile(reportedPath, content, dets, scopes, options.disabledRules);
       nextEntries.set(reportedPath, { hash, findings: fileFindings });
     } else {
-      fileFindings = detectFile(reportedPath, content, dets, { source: doSource, config: doConfig, deps: doDeps }, options.disabledRules);
+      fileFindings = detectFile(reportedPath, content, dets, scopes, options.disabledRules);
     }
     findings.push(...fileFindings);
     assetsPerFile.push(inventoryFile(reportedPath, content));
@@ -9791,30 +9828,6 @@ async function scan(options) {
     finishedAt: finishedAt.toISOString(),
     toolVersion: VERSION
   };
-}
-function filterExplicitFileList(files, options) {
-  const include = options.include ?? [];
-  const exclude = options.exclude ?? [];
-  const seen = /* @__PURE__ */ new Set();
-  const list = [...files].map((f) => toPosix(f)).filter((f) => {
-    if (seen.has(f))
-      return false;
-    seen.add(f);
-    return true;
-  }).sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-  return list.filter((rel) => {
-    if (isBinaryPath(rel))
-      return false;
-    if (include.length > 0 && !matchesAny(rel, include))
-      return false;
-    if (matchesAny(rel, exclude))
-      return false;
-    return true;
-  });
-}
-async function* filterExplicitFiles(files, options) {
-  for (const rel of filterExplicitFileList(files, options))
-    yield rel;
 }
 var CODE_ONLY_RULES;
 var init_scan = __esm({
@@ -9847,6 +9860,7 @@ var init_scan = __esm({
 var init_verify = __esm({
   "../core/dist/verify.js"() {
     "use strict";
+    init_detect_utils();
     init_scan();
   }
 });
@@ -10074,6 +10088,7 @@ var init_worktree = __esm({
 var init_config_toggle = __esm({
   "../core/dist/codemods/config-toggle.js"() {
     "use strict";
+    init_comments();
   }
 });
 
@@ -10085,11 +10100,125 @@ var init_registry2 = __esm({
   }
 });
 
+// ../core/dist/baseline.js
+import { createHash as createHash2 } from "node:crypto";
+import { readFile as readFile3, writeFile as writeFile2 } from "node:fs/promises";
+function fingerprintFinding(f) {
+  const input = f.ruleId === "dep-advisory" ? JSON.stringify([
+    f.ruleId,
+    f.location.file,
+    f.advisory?.package ?? f.message,
+    f.advisory?.id ?? f.title
+  ]) : `${f.ruleId}|${f.location.file}|${(f.location.snippet ?? "").replace(/\s+/g, " ").trim()}`;
+  return createHash2("sha256").update(input, "utf8").digest("hex");
+}
+function baselineFromFindings(findings) {
+  const totals = /* @__PURE__ */ new Map();
+  for (const f of findings) {
+    const key = fingerprintFinding(f);
+    totals.set(key, (totals.get(key) ?? 0) + 1);
+  }
+  const fingerprints = [...totals.keys()].sort();
+  const counts = {};
+  for (const key of fingerprints) {
+    const count = totals.get(key);
+    if (count > 1)
+      counts[key] = count;
+  }
+  return {
+    version: BASELINE_VERSION,
+    fingerprints,
+    ...Object.keys(counts).length ? { counts } : {}
+  };
+}
+function applyBaseline(findings, baseline) {
+  const remaining = /* @__PURE__ */ new Map();
+  for (const key of baseline.fingerprints) {
+    if (baseline.version === 1)
+      remaining.set(key, 1);
+    if (baseline.version === BASELINE_VERSION) {
+      const count = baseline.counts?.[key] ?? 1;
+      if (Number.isSafeInteger(count) && count > 0)
+        remaining.set(key, count);
+    }
+  }
+  const newFindings = [];
+  const suppressed = [];
+  for (const f of findings) {
+    const key = fingerprintFinding(f);
+    const left = remaining.get(key) ?? 0;
+    if (left > 0) {
+      remaining.set(key, left - 1);
+      suppressed.push(f);
+    } else
+      newFindings.push(f);
+  }
+  return { newFindings, suppressed };
+}
+function parseBaseline(text, path10) {
+  const label = `baseline file "${path10}"`;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${label} is not valid JSON`);
+  }
+  const obj = parsed;
+  if (!Array.isArray(obj?.fingerprints) || !obj.fingerprints.every((x) => typeof x === "string")) {
+    throw new Error(`${label} is missing a string "fingerprints" array`);
+  }
+  const { version = 1, fingerprints, counts } = obj;
+  if (version !== 1 && version !== BASELINE_VERSION) {
+    throw new Error(`${label} has an unsupported version`);
+  }
+  if (counts === void 0)
+    return { version, fingerprints };
+  const keys = new Set(fingerprints);
+  if (version !== BASELINE_VERSION || !counts || typeof counts !== "object" || Array.isArray(counts) || Object.entries(counts).some(([key, n]) => !keys.has(key) || !Number.isSafeInteger(n) || n < 1)) {
+    throw new Error(`${label} has invalid occurrence counts`);
+  }
+  return { version, fingerprints, counts };
+}
+async function loadBaseline(path10, options = {}) {
+  const empty = { version: BASELINE_VERSION, fingerprints: [] };
+  let text;
+  try {
+    text = await readFile3(path10, "utf8");
+  } catch (cause) {
+    if (options.strict) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`could not read baseline file "${path10}": ${detail}`);
+    }
+    return empty;
+  }
+  try {
+    return parseBaseline(text, path10);
+  } catch (cause) {
+    if (options.strict)
+      throw cause;
+    return empty;
+  }
+}
+async function saveBaseline(path10, findings) {
+  const baseline = baselineFromFindings(findings);
+  await writeFile2(path10, `${JSON.stringify(baseline, null, 2)}
+`, "utf8");
+  return baseline;
+}
+var BASELINE_VERSION;
+var init_baseline = __esm({
+  "../core/dist/baseline.js"() {
+    "use strict";
+    BASELINE_VERSION = 2;
+  }
+});
+
 // ../core/dist/remediate-pipeline.js
 var SINK_MODULES, NEW_SINK_RE, NEW_SINK_LINE_RE;
 var init_remediate_pipeline = __esm({
   "../core/dist/remediate-pipeline.js"() {
     "use strict";
+    init_baseline();
     init_patch_policy();
     init_verify();
     SINK_MODULES = "child_process|http|https|http2|net|tls|dns|dgram";
@@ -10125,17 +10254,20 @@ function chunkByBytes(files, chunkBytes) {
 function mergeChunkResults(results) {
   const findings = [];
   let filesScanned = 0;
+  let analyzedFiles = 0;
   let unreadable = 0;
   let skippedMinified = 0;
   for (const r of results) {
     for (const f of r.findings)
       findings.push(f);
     filesScanned += r.filesScanned;
+    analyzedFiles += r.analyzedFiles;
     unreadable += r.unreadable ?? 0;
     skippedMinified += r.skippedMinified ?? 0;
   }
   findings.sort(compareFindings);
-  return { findings, filesScanned, unreadable, skippedMinified };
+  const assets = mergeAssets(results.map((r) => r.assets));
+  return { findings, filesScanned, analyzedFiles, assets, unreadable, skippedMinified };
 }
 function resolveConcurrency(options) {
   const raw = options.concurrency;
@@ -10151,29 +10283,6 @@ function shouldParallelize(options, files) {
   if (resolveConcurrency(options) <= 1)
     return false;
   return totalBytes >= byteFloor && files.length >= fileFloor;
-}
-async function enumerateFiles(options, baseDir) {
-  const sized = [];
-  if (options.files) {
-    for (const rel of filterExplicitFileList(options.files, options)) {
-      let size = 0;
-      try {
-        size = (await stat3(path4.join(baseDir, ...rel.split("/")))).size;
-      } catch {
-      }
-      sized.push({ rel, size });
-    }
-    return sized;
-  }
-  for await (const { rel, size } of walkFilesSized(options.root, {
-    include: options.include,
-    exclude: options.exclude,
-    noDefaultIgnores: options.noDefaultIgnores,
-    maxFileSize: options.maxFileSize
-  })) {
-    sized.push({ rel, size });
-  }
-  return sized;
 }
 function workerEntry() {
   const here = fileURLToPath(import.meta.url);
@@ -10193,7 +10302,14 @@ async function scanParallel(options) {
   if (rootStat.isFile() || options.detectors || options.cacheFile) {
     return scan(options);
   }
-  const files = await enumerateFiles(options, baseDir);
+  const files = [];
+  let unreadable = 0;
+  for await (const file of walkFilesSized(options.root, options, () => {
+    unreadable += 1;
+  })) {
+    files.push(file);
+  }
+  const fallback = () => scanWithFiles(options, { files, unreadable });
   if (options.signal?.aborted)
     throw new AbortError();
   if (typeof options.maxFiles === "number" && files.length > options.maxFiles) {
@@ -10205,14 +10321,14 @@ async function scanParallel(options) {
       throw new BudgetExceededError(`maxBytes budget exceeded (limit: ${options.maxBytes}).`);
     }
   }
-  if (!shouldParallelize(options, files)) {
-    return scan({ ...options, files: files.map((f) => f.rel) });
+  if (files.length === 0 || !shouldParallelize(options, files)) {
+    return fallback();
   }
   let WorkerCtor;
   try {
     ({ Worker: WorkerCtor } = await import("node:worker_threads"));
   } catch {
-    return scan({ ...options, files: files.map((f) => f.rel) });
+    return fallback();
   }
   const chunks = chunkByBytes(files, options.chunkBytes ?? DEFAULT_CHUNK_BYTES);
   const concurrency = Math.min(resolveConcurrency(options), chunks.length);
@@ -10231,19 +10347,18 @@ async function scanParallel(options) {
   } catch (err) {
     if (err instanceof AbortError || err instanceof BudgetExceededError)
       throw err;
-    return scan({ ...options, files: files.map((f) => f.rel) });
+    return fallback();
   }
   const merged = mergeChunkResults(results);
-  const inventory = buildInventory(merged.findings);
+  const inventory = buildInventory(merged.findings, merged.assets);
   const finishedAt = /* @__PURE__ */ new Date();
-  const analyzedFiles = files.reduce((n, f) => isAnalyzableSource(f.rel) ? n + 1 : n, 0);
   return {
     root: options.root,
     findings: merged.findings,
     filesScanned: merged.filesScanned,
-    analyzedFiles,
+    analyzedFiles: merged.analyzedFiles,
     diagnostics: {
-      unreadable: merged.unreadable ?? 0,
+      unreadable: unreadable + (merged.unreadable ?? 0),
       skippedMinified: merged.skippedMinified ?? 0
     },
     inventory,
@@ -10348,7 +10463,7 @@ var init_parallel = __esm({
   "../core/dist/parallel.js"() {
     "use strict";
     init_walk();
-    init_detect_utils();
+    init_inventory_scan();
     init_inventory();
     init_scan();
     init_errors();
@@ -10356,76 +10471,6 @@ var init_parallel = __esm({
     DEFAULT_PARALLEL_THRESHOLD_BYTES = 2 * 1024 * 1024;
     DEFAULT_PARALLEL_FILE_THRESHOLD = 200;
     DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024;
-  }
-});
-
-// ../core/dist/baseline.js
-import { createHash as createHash2 } from "node:crypto";
-import { readFile as readFile3, writeFile as writeFile2 } from "node:fs/promises";
-function normalizeSnippet(snippet) {
-  if (!snippet)
-    return "";
-  return snippet.replace(/\s+/g, " ").trim();
-}
-function fingerprintFinding(f) {
-  const snippet = normalizeSnippet(f.location.snippet);
-  const input = `${f.ruleId}|${f.location.file}|${snippet}`;
-  return createHash2("sha256").update(input, "utf8").digest("hex");
-}
-function baselineFromFindings(findings) {
-  const set = /* @__PURE__ */ new Set();
-  for (const f of findings)
-    set.add(fingerprintFinding(f));
-  return {
-    version: BASELINE_VERSION,
-    fingerprints: [...set].sort()
-  };
-}
-function applyBaseline(findings, baseline) {
-  const accepted = new Set(baseline.fingerprints);
-  const newFindings = [];
-  const suppressed = [];
-  for (const f of findings) {
-    if (accepted.has(fingerprintFinding(f)))
-      suppressed.push(f);
-    else
-      newFindings.push(f);
-  }
-  return { newFindings, suppressed };
-}
-function coerceBaseline(value) {
-  if (value === null || typeof value !== "object") {
-    return { version: BASELINE_VERSION, fingerprints: [] };
-  }
-  const obj = value;
-  const version = typeof obj.version === "number" ? obj.version : BASELINE_VERSION;
-  const fingerprints = Array.isArray(obj.fingerprints) ? obj.fingerprints.filter((x) => typeof x === "string") : [];
-  return { version, fingerprints };
-}
-async function loadBaseline(path10) {
-  let text;
-  try {
-    text = await readFile3(path10, "utf8");
-  } catch {
-    return { version: BASELINE_VERSION, fingerprints: [] };
-  }
-  try {
-    return coerceBaseline(JSON.parse(text));
-  } catch {
-    return { version: BASELINE_VERSION, fingerprints: [] };
-  }
-}
-async function saveBaseline(path10, findings) {
-  const baseline = baselineFromFindings(findings);
-  await writeFile2(path10, `${JSON.stringify(baseline, null, 2)}
-`, "utf8");
-  return baseline;
-}
-var BASELINE_VERSION;
-var init_baseline = __esm({
-  "../core/dist/baseline.js"() {
-    "use strict";
-    BASELINE_VERSION = 1;
   }
 });
 
@@ -10444,37 +10489,28 @@ async function git(cwd, args) {
     return null;
   }
 }
-function toLines(stdout) {
-  if (!stdout)
-    return [];
-  return stdout.split("\n").map((l) => l.trim()).filter((l) => l.length > 0);
+function paths(stdout) {
+  return stdout ? stdout.split("\0").filter(Boolean) : [];
 }
 async function changedFiles(root, since) {
   const inside = await git(root, ["rev-parse", "--is-inside-work-tree"]);
   if (inside === null || inside.trim() !== "true")
     return [];
   const out = /* @__PURE__ */ new Set();
+  const diffArgs = ["diff", "--name-only", "-z", "--relative", "--diff-filter=ACMR"];
   if (since) {
-    const diff = await git(root, [
-      "diff",
-      "--name-only",
-      "--relative",
-      "--diff-filter=ACMR",
-      since
-    ]);
+    const diff = await git(root, [...diffArgs, since]);
     if (diff === null) {
       throw new Error(`--since: git could not diff against "${since}" (unknown ref or range).`);
     }
-    for (const f of toLines(diff))
+    for (const f of paths(diff))
       out.add(f);
   }
-  for (const f of toLines(await git(root, ["diff", "--name-only", "--relative", "--diff-filter=ACMR"]))) {
+  for (const f of paths(await git(root, diffArgs)))
     out.add(f);
-  }
-  for (const f of toLines(await git(root, ["diff", "--name-only", "--relative", "--diff-filter=ACMR", "--cached"]))) {
+  for (const f of paths(await git(root, [...diffArgs, "--cached"])))
     out.add(f);
-  }
-  for (const f of toLines(await git(root, ["ls-files", "--others", "--exclude-standard", "--", "."]))) {
+  for (const f of paths(await git(root, ["ls-files", "-z", "--others", "--exclude-standard", "--", "."]))) {
     out.add(f);
   }
   return [...out].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
@@ -11041,7 +11077,7 @@ function toSeverity(raw) {
   return "high";
 }
 function asRecord(v) {
-  return v !== null && typeof v === "object" ? v : null;
+  return v !== null && typeof v === "object" && !Array.isArray(v) ? v : null;
 }
 function str(v) {
   return typeof v === "string" ? v : v === void 0 || v === null ? "" : String(v);
@@ -11058,18 +11094,22 @@ function firstString(v) {
 function parseCargoAudit(json) {
   const root = asRecord(json);
   const vulns = asRecord(root?.vulnerabilities);
-  const list = Array.isArray(vulns?.list) ? vulns.list : [];
+  const list = vulns?.list;
+  if (!Array.isArray(list) || vulns?.count !== void 0 && vulns.count !== list.length) {
+    throw new Error("invalid cargo audit vulnerabilities");
+  }
   const out = [];
   for (const item of list) {
     const rec = asRecord(item);
     const advisory = asRecord(rec?.advisory);
     const pkg = asRecord(rec?.package);
     const versions = asRecord(rec?.versions);
-    if (!advisory)
-      continue;
+    const name = str(pkg?.name) || str(advisory?.package);
+    if (!advisory?.id || !name)
+      throw new Error("missing cargo advisory identity");
     out.push({
-      id: str(advisory.id) || "RUSTSEC-UNKNOWN",
-      package: str(pkg?.name) || str(advisory.package),
+      id: str(advisory.id),
+      package: name,
       version: str(pkg?.version),
       summary: str(advisory.title) || "security advisory",
       severity: toSeverity(advisory.severity),
@@ -11080,21 +11120,24 @@ function parseCargoAudit(json) {
 }
 function parsePipAudit(json) {
   const root = asRecord(json);
-  const deps = Array.isArray(json) ? json : Array.isArray(root?.dependencies) ? root.dependencies : [];
+  const deps = Array.isArray(json) ? json : root?.dependencies;
+  if (!Array.isArray(deps))
+    throw new Error("invalid pip-audit dependencies");
   const out = [];
   for (const item of deps) {
     const dep = asRecord(item);
-    if (!dep)
-      continue;
+    if (!dep?.name || dep.skip_reason || !Array.isArray(dep.vulns)) {
+      throw new Error("incomplete pip-audit dependency");
+    }
     const name = str(dep.name);
     const version = str(dep.version);
-    const vulns = Array.isArray(dep.vulns) ? dep.vulns : [];
-    for (const v of vulns) {
+    for (const v of dep.vulns) {
       const vuln = asRecord(v);
-      if (!vuln)
-        continue;
+      const id = str(vuln?.id) || firstString(vuln?.aliases);
+      if (!vuln || !id)
+        throw new Error("missing pip-audit advisory identity");
       out.push({
-        id: str(vuln.id) || firstString(vuln.aliases) || "PYSEC-UNKNOWN",
+        id,
         package: name,
         version,
         summary: str(vuln.description) || "security advisory",
@@ -11114,22 +11157,26 @@ function parseNpmAudit(json) {
   const root = asRecord(json);
   const vulns = asRecord(root?.vulnerabilities);
   if (!vulns)
-    return [];
+    throw new Error("invalid npm audit vulnerabilities");
   const out = [];
   for (const [name, entry] of Object.entries(vulns)) {
     const rec = asRecord(entry);
-    if (!rec)
-      continue;
+    if (!rec || !Array.isArray(rec.via) || !rec.via.length) {
+      throw new Error("invalid npm audit advisory list");
+    }
     const range = str(rec.range);
     const fix = asRecord(rec.fixAvailable);
     const patched = fix ? str(fix.version) : void 0;
-    const via = Array.isArray(rec.via) ? rec.via : [];
-    for (const v of via) {
+    for (const v of rec.via) {
+      if (typeof v === "string" && Object.hasOwn(vulns, v))
+        continue;
       const adv = asRecord(v);
       if (!adv)
-        continue;
+        throw new Error("invalid npm audit source");
       const url = str(adv.url);
-      const id = ghsaFrom(url) || (adv.source !== void 0 ? `npm-advisory-${str(adv.source)}` : url) || "npm-advisory";
+      const id = ghsaFrom(url) || (adv.source !== void 0 ? `npm-advisory-${str(adv.source)}` : url);
+      if (!id)
+        throw new Error("missing npm advisory identity");
       out.push({
         id,
         package: str(adv.name) || name,
@@ -11140,15 +11187,53 @@ function parseNpmAudit(json) {
       });
     }
   }
+  if (Object.keys(vulns).length && !out.length)
+    throw new Error("missing npm audit sources");
   return out;
 }
 function isRequirements(name) {
   return /^requirements[\w.-]*\.txt$/i.test(name);
 }
+function auditTools(entries, diagnostics) {
+  const tools = [];
+  const cargo = entries.includes("Cargo.lock") ? "Cargo.lock" : "Cargo.toml";
+  if (entries.includes(cargo)) {
+    tools.push({
+      label: "cargo audit",
+      command: "cargo",
+      args: ["audit", "--json"],
+      manifest: cargo,
+      parse: parseCargoAudit
+    });
+  }
+  for (const manifest of entries.filter(isRequirements).sort()) {
+    tools.push({
+      label: `pip-audit (${manifest})`,
+      command: "pip-audit",
+      args: ["--format", "json", "--disable-pip", "--no-deps", "--strict", "-r", manifest],
+      manifest,
+      parse: parsePipAudit
+    });
+  }
+  if (entries.includes("pyproject.toml")) {
+    diagnostics.push("pip-audit: pyproject.toml skipped because project resolution requires pip. Export pinned dependencies to requirements.txt for auditing without installs.");
+  }
+  if (entries.includes("package-lock.json")) {
+    tools.push({
+      label: "npm audit",
+      command: "npm",
+      args: ["audit", "--json"],
+      manifest: "package-lock.json",
+      parse: parseNpmAudit
+    });
+  }
+  return tools;
+}
 function advisoryFinding(rec, manifest) {
   const pkgVer = rec.version ? `${rec.package}@${rec.version}` : rec.package;
   const finding = {
     ruleId: "dep-advisory",
+    advisory: { package: rec.package, id: rec.id },
     title: rec.id,
     category: "dependency",
     severity: rec.severity,
@@ -11172,17 +11257,18 @@ async function scanAdvisories(root, opts = {}) {
   try {
     entries = await list(root);
   } catch {
+    diagnostics.push("could not list project manifests, dependency audit skipped");
     return { findings, diagnostics };
   }
-  for (const tool of AUDIT_TOOLS) {
-    const manifest = tool.manifest(entries);
-    if (manifest === null)
-      continue;
+  for (const tool of auditTools(entries, diagnostics)) {
+    const { manifest } = tool;
+    let failed = false;
     let stdout;
     try {
       const res = await exec3(tool.command, tool.args, { cwd: root, timeout, maxBuffer });
       stdout = res.stdout;
     } catch (err) {
+      failed = true;
       const e = err;
       if (e.code === "ENOENT") {
         diagnostics.push(`${tool.label} not available, skipped`);
@@ -11207,11 +11293,22 @@ async function scanAdvisories(root, opts = {}) {
       diagnostics.push(`${tool.label} produced unparseable output, skipped`);
       continue;
     }
+    const error2 = asRecord(json)?.error;
+    if (error2 != null) {
+      const code = asRecord(error2)?.code;
+      const detail = typeof code === "string" && /^[A-Z0-9_-]{1,40}$/.test(code) ? ` (${code})` : "";
+      diagnostics.push(`${tool.label} reported an error${detail}, skipped`);
+      continue;
+    }
     let records;
     try {
       records = tool.parse(json);
     } catch {
-      diagnostics.push(`${tool.label} output could not be interpreted, skipped`);
+      diagnostics.push(`${tool.label} returned an incomplete or unrecognized report, skipped`);
+      continue;
+    }
+    if (failed && records.length === 0) {
+      diagnostics.push(`${tool.label} exited unsuccessfully without an advisory report, skipped`);
       continue;
     }
     const seen = /* @__PURE__ */ new Set();
@@ -11225,7 +11322,7 @@ async function scanAdvisories(root, opts = {}) {
   }
   return { findings, diagnostics };
 }
-var execFileAsync2, DEP_ADVISORY_RULE, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BUFFER, AUDIT_TOOLS;
+var execFileAsync2, DEP_ADVISORY_RULE, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BUFFER;
 var init_advisories = __esm({
   "../core/dist/advisories.js"() {
     "use strict";
@@ -11244,34 +11341,6 @@ var init_advisories = __esm({
     };
     DEFAULT_TIMEOUT_MS = 12e4;
     DEFAULT_MAX_BUFFER = 32 * 1024 * 1024;
-    AUDIT_TOOLS = [
-      {
-        label: "cargo audit",
-        command: "cargo",
-        args: ["audit", "--json"],
-        manifest: (e) => e.includes("Cargo.lock") ? "Cargo.lock" : e.includes("Cargo.toml") ? "Cargo.toml" : null,
-        parse: parseCargoAudit
-      },
-      {
-        label: "pip-audit",
-        command: "pip-audit",
-        args: ["--format", "json"],
-        manifest: (e) => {
-          const req = e.find(isRequirements);
-          if (req)
-            return req;
-          return e.includes("pyproject.toml") ? "pyproject.toml" : null;
-        },
-        parse: parsePipAudit
-      },
-      {
-        label: "npm audit",
-        command: "npm",
-        args: ["audit", "--json"],
-        manifest: (e) => e.includes("package-lock.json") ? "package-lock.json" : null,
-        parse: parseNpmAudit
-      }
-    ];
   }
 });
 
@@ -11676,6 +11745,7 @@ function toJson(result, opts) {
     ...result.diagnostics ? { diagnostics: result.diagnostics } : {},
     inventory: {
       readinessScore: result.inventory.readinessScore,
+      ...result.inventory.readinessScore === null ? { readinessStatus: "unknown" } : {},
       hndlCount: result.inventory.hndlCount,
       bySeverity: result.inventory.bySeverity,
       byCategory: result.inventory.byCategory,
@@ -11685,7 +11755,7 @@ function toJson(result, opts) {
       // describe what is wrong. Omitted when empty rather than sent as [], so a
       // consumer can tell "scanned, found no cryptography" from "produced by a
       // version that predates this".
-      ...result.inventory.assets?.length ? { assets: result.inventory.assets } : {}
+      ...result.inventory.assets?.length ? { assets: reportAssets(result.inventory.assets) } : {}
     },
     ...hndl ? { hndl: hndlSummaryBlock(hndl) } : {},
     // Compliance-mandate evaluation (`--mandate`): the machine-readable verdicts
@@ -11715,6 +11785,7 @@ function toJson(result, opts) {
         message: f.message,
         remediation: f.remediation,
         cwe: f.cwe,
+        ...f.advisory ? { advisory: f.advisory } : {},
         location: {
           file: f.location.file,
           line: f.location.line,
@@ -11757,6 +11828,7 @@ var SARIF_SCHEMA, INFORMATION_URI;
 var init_report = __esm({
   "../core/dist/report.js"() {
     "use strict";
+    init_inventory();
     init_version();
     init_severity();
     init_detect_utils();
@@ -12106,76 +12178,81 @@ var init_standards = __esm({
   "../core/dist/standards.js"() {
     "use strict";
     PQC_STANDARDS = {
-      lastReviewed: "2026-07-19",
-      nextReview: "2026-10-19",
+      lastReviewed: "2026-12-29",
+      nextReview: "2027-03-29",
       reviewIntervalMonths: 3,
       fips: {
         mlKem: {
           summary: "ML-KEM (Kyber) key encapsulation \u2014 finalized August 2024.",
           source: "NIST FIPS 203",
-          asOf: "2026-07"
+          asOf: "2026-12"
         },
         mlDsa: {
           summary: "ML-DSA (Dilithium) lattice signatures \u2014 finalized August 2024.",
           source: "NIST FIPS 204",
-          asOf: "2026-07"
+          asOf: "2026-12"
         },
         slhDsa: {
           summary: "SLH-DSA (SPHINCS+) stateless hash-based signatures \u2014 finalized August 2024.",
           source: "NIST FIPS 205",
-          asOf: "2026-07"
+          asOf: "2026-12"
         }
       },
       cnsa: {
         category3: { kem: "ML-KEM-768 (FIPS 203)", signature: "ML-DSA-65 (FIPS 204)" },
         category5: { kem: "ML-KEM-1024 (FIPS 203)", signature: "ML-DSA-87 (FIPS 204)" },
-        source: "NSA CNSA 2.0 (national-security systems; 2030/2033 migration milestones)",
-        asOf: "2026-07"
+        source: "NIST FIPS 203/204 and NSA CNSA 2.0 (Category 5 for NSS)",
+        asOf: "2026-12"
       },
       statefulHbs: {
         summary: "LMS/HSS and XMSS/XMSSMT stateful hash-based signatures (incl. the SHAKE256 and 192-bit parameter sets) are approved for firmware/boot signing, but are STATEFUL.",
         source: "NIST SP 800-208",
-        asOf: "2026-07"
+        asOf: "2026-12"
       },
       transitionTimeline: {
         deprecateAfter: 2030,
         disallowAfter: 2035,
         source: "NIST IR 8547 (transition to post-quantum cryptography standards)",
-        asOf: "2026-07"
+        asOf: "2026-12"
       },
       cnsaTimeline: {
         deprecateAfter: 2030,
-        disallowAfter: 2033,
-        source: "NSA CNSA 2.0 (exclusive-use milestones: 2030 software/firmware signing, 2033 general NSS)",
-        asOf: "2026-07"
+        disallowAfter: 2031,
+        source: "NSA Commercial National Security Algorithm Suite 2.0 (CNSA 2.0) FAQ, October 2026 (CNSSP 15, 2030 phase-out and 2031 general NSS use)",
+        asOf: "2026-12"
       },
       emerging: [
         {
-          summary: "HQC \u2014 NIST's code-based backup KEM (selected March 2025; draft FIPS expected ~2026), a diversity hedge against ML-KEM's lattice assumption.",
+          summary: "HQC \u2014 NIST's code-based backup KEM (selected March 2025), a diversity hedge against ML-KEM's lattice assumption.",
           source: "NIST PQC (HQC selection)",
-          asOf: "2026-07"
+          asOf: "2026-12"
         },
         {
           summary: "FN-DSA / Falcon \u2014 compact lattice signatures.",
-          source: "NIST draft FIPS 206",
-          asOf: "2026-07"
+          source: "NIST FIPS 206 (in development)",
+          asOf: "2026-12"
         },
         {
           summary: "X-Wing \u2014 X25519 + ML-KEM-768 hybrid KEM for HPKE-style encryption.",
           source: "IETF draft-connolly-cfrg-xwing-kem",
-          asOf: "2026-07"
+          asOf: "2026-12"
         }
       ],
       hybrids: [
         {
-          summary: "X25519MLKEM768 \u2014 the default TLS 1.3 hybrid key-exchange group.",
-          source: "IETF draft-ietf-tls-ecdhe-mlkem",
-          asOf: "2026-07"
+          summary: "X25519MLKEM768 \u2014 TLS 1.3 hybrid group with ML-KEM-768.",
+          source: "IETF RFC 10024",
+          asOf: "2026-12"
         },
         {
-          summary: "SecP384r1MLKEM1024 \u2014 the Category-5 / CNSA hybrid key-exchange group.",
-          source: "IETF draft-ietf-tls-ecdhe-mlkem",
-          asOf: "2026-07"
+          summary: "SecP256r1MLKEM768 \u2014 TLS 1.3 hybrid group with ML-KEM-768.",
+          source: "IETF RFC 10024",
+          asOf: "2026-12"
+        },
+        {
+          summary: "SecP384r1MLKEM1024 \u2014 TLS 1.3 hybrid group with ML-KEM-1024.",
+          source: "IETF RFC 10024",
+          asOf: "2026-12"
         }
       ]
     };
@@ -12334,7 +12411,10 @@ function buildReadinessReport(result, opts = {}) {
       scannedRoot: result.root
     },
     tool: { name: "qScan", version: VERSION },
-    inventory: result.inventory,
+    inventory: {
+      ...result.inventory,
+      ...result.inventory.assets ? { assets: reportAssets(result.inventory.assets) } : {}
+    },
     findings,
     ...policyMapping ? { policyMapping } : {},
     ...mandateMapping ? { mandateMapping } : {}
@@ -12365,6 +12445,7 @@ async function signReadinessReport(report2, opts) {
 var init_evidence = __esm({
   "../core/dist/evidence.js"() {
     "use strict";
+    init_inventory();
     init_cbom();
     init_version();
     init_policy();
@@ -12483,7 +12564,20 @@ function mandateGateFails(ev, opts = {}) {
   if (opts.failNow)
     return gated.length > 0;
   if (opts.leadMonths !== void 0) {
-    return gated.some((v) => v.monthsUntilDisallow !== null && v.monthsUntilDisallow <= opts.leadMonths);
+    const lead = opts.leadMonths;
+    if (!Number.isSafeInteger(lead) || lead < 0)
+      throw new RangeError("leadMonths must be a non-negative integer");
+    const today = new Date(ev.now);
+    return gated.some((v) => {
+      if (!v.disallowEffective)
+        return false;
+      const deadline = new Date(v.disallowEffective);
+      const months = 12 * (deadline.getUTCFullYear() - today.getUTCFullYear()) + deadline.getUTCMonth() - today.getUTCMonth();
+      if (months !== lead)
+        return months < lead;
+      const last = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0)).getUTCDate();
+      return today.getUTCDate() >= Math.min(deadline.getUTCDate(), last);
+    });
   }
   return false;
 }
@@ -12516,22 +12610,22 @@ var init_mandates = __esm({
         id: "cnsa-2.0",
         name: "CNSA 2.0",
         authority: "NSA",
-        citation: "NSA Commercial National Security Algorithm Suite 2.0 (CNSA 2.0)",
-        asOf: "2026-07",
+        citation: CNSA.source,
+        asOf: CNSA.asOf,
         rules: [
           {
             clause: `CNSA 2.0 \u2014 deprecate classical PKC after ${CNSA.deprecateAfter}`,
             tier: "deprecate",
             prohibits: [...PROHIBITED_FAMILIES],
             effective: CNSA_DEPRECATE_EFFECTIVE,
-            note: `Classical public-key cryptography deprecated (${CNSA.deprecateAfter}: software/firmware signing exclusive-use); systems should use CNSA 2.0 PQC.`
+            note: `By the end of ${CNSA.deprecateAfter}, phase out NSS equipment and services that cannot support CNSA 2.0 unless an exception applies.`
           },
           {
             clause: `CNSA 2.0 \u2014 disallow classical PKC after ${CNSA.disallowAfter}`,
             tier: "disallow",
             prohibits: [...PROHIBITED_FAMILIES],
             effective: CNSA_DISALLOW_EFFECTIVE,
-            note: `Classical public-key cryptography disallowed (${CNSA.disallowAfter}: general NSS exclusive-use milestone); the migration must be complete.`
+            note: `NSS must use CNSA 2.0 by the end of ${CNSA.disallowAfter} unless an exception applies.`
           }
         ]
       },
@@ -12540,14 +12634,14 @@ var init_mandates = __esm({
         name: "NIST IR 8547",
         authority: "NIST",
         citation: "NIST IR 8547 (Transition to Post-Quantum Cryptography Standards)",
-        asOf: "2026-07",
+        asOf: IR8547.asOf,
         rules: [
           {
             clause: `NIST IR 8547 \u2014 deprecate classical PKC after ${IR8547.deprecateAfter}`,
             tier: "deprecate",
             prohibits: [...PROHIBITED_FAMILIES],
             effective: NIST_DEPRECATE_EFFECTIVE,
-            note: `112-bit-security classical public-key algorithms deprecated after ${IR8547.deprecateAfter}.`
+            note: `Quantum-vulnerable public-key algorithms deprecated after ${IR8547.deprecateAfter}.`
           },
           {
             clause: `NIST IR 8547 \u2014 disallow classical PKC after ${IR8547.disallowAfter}`,
@@ -12587,13 +12681,13 @@ var init_standards_profiles = __esm({
         authority: "NIST",
         paramSets: { kem: "ML-KEM-768 (FIPS 203)", signature: "ML-DSA-65 (FIPS 204)" },
         hybridStance: "recommended",
-        hybridGuidance: "Hybrid key establishment (e.g. X25519MLKEM768) is permitted and recommended during the transition; pure ML-KEM is also acceptable (SP 800-227 / IR 8547).",
+        hybridGuidance: "This profile recommends hybrid key establishment during transition where the protocol permits it. NIST SP 800-227 covers both ML-KEM and approved multi-algorithm approaches.",
         // Derived from the single source of truth so the profile can never drift from
         // the `nist-ir-8547` mandate gate (the standards drift test asserts this).
         deprecateAfter: PQC_STANDARDS.transitionTimeline.deprecateAfter,
         disallowAfter: PQC_STANDARDS.transitionTimeline.disallowAfter,
         citation: "NIST IR 8547 + FIPS 203/204/205",
-        asOf: "2026-07"
+        asOf: PQC_STANDARDS.transitionTimeline.asOf
       },
       "cnsa-2.0": {
         id: "cnsa-2.0",
@@ -12601,14 +12695,14 @@ var init_standards_profiles = __esm({
         authority: "NSA",
         paramSets: { kem: "ML-KEM-1024 (FIPS 203)", signature: "ML-DSA-87 (FIPS 204)" },
         hybridStance: "optional",
-        hybridGuidance: "CNSA 2.0 targets pure PQC and does not require hybrids; if a hybrid TLS group is used, it must be SecP384r1MLKEM1024 \u2014 X25519MLKEM768's ML-KEM-768 component is sub-CNSA.",
-        // CNSA 2.0 carries its OWN exclusive-use milestones (2030 software/firmware
-        // signing, 2033 general NSS) — NOT IR 8547's 2035. Derived from the single
+        hybridGuidance: "CNSA 2.0 requires ML-KEM-1024 for key establishment. Confirm protocol approval before using any hybrid group, including SecP384r1MLKEM1024.",
+        // CNSA 2.0 carries its OWN milestones (2030 phase-out,
+        // 2031 general NSS use) — NOT IR 8547's 2035. Derived from the single
         // source so `--profile cnsa-2.0` and `--mandate cnsa-2.0` always agree.
         deprecateAfter: PQC_STANDARDS.cnsaTimeline.deprecateAfter,
         disallowAfter: PQC_STANDARDS.cnsaTimeline.disallowAfter,
-        citation: "NSA CNSA 2.0 (2030 deprecate / 2033 disallow exclusive-use milestones)",
-        asOf: "2026-07"
+        citation: PQC_STANDARDS.cnsaTimeline.source,
+        asOf: PQC_STANDARDS.cnsaTimeline.asOf
       },
       "bsi-tr-02102": {
         id: "bsi-tr-02102",
@@ -12952,11 +13046,16 @@ var init_prompt = __esm({
 });
 
 // ../agent/dist/response-cache.js
+import { createHash as createHash7 } from "node:crypto";
 import { readFile as readFile6, writeFile as writeFile3, mkdir as mkdir2, rename } from "node:fs/promises";
 import * as path8 from "node:path";
 import process2 from "node:process";
 function cacheKey(parts) {
   return `${parts.promptVersion}|${parts.model}|${parts.contextLevel}|${parts.fingerprint}`;
+}
+function requestCacheKey(parts, request) {
+  const digest = createHash7("sha256").update(JSON.stringify(request)).digest("hex");
+  return `${cacheKey(parts)}|${digest}`;
 }
 async function loadResponseCache(cacheFile) {
   let raw;
@@ -12990,7 +13089,7 @@ var CACHE_VERSION2;
 var init_response_cache = __esm({
   "../agent/dist/response-cache.js"() {
     "use strict";
-    CACHE_VERSION2 = 1;
+    CACHE_VERSION2 = 2;
   }
 });
 
@@ -13003,25 +13102,25 @@ async function triageFindings(findings, opts) {
   const model = opts.model ?? "unknown";
   for (const f of targets) {
     const fp = opts.fingerprint(f);
-    const key = cacheKey({
+    const content = opts.level === "metadata" ? "" : await opts.readFile(f.location.file).catch(() => "");
+    const request = {
+      system: TRIAGE_SYSTEM,
+      user: triageUserPrompt(buildContext(f, opts.level, content)),
+      schema: TRIAGE_SCHEMA,
+      maxTokens: 512
+    };
+    const key = cache ? requestCacheKey({
       promptVersion: TRIAGE_PROMPT_VERSION,
       model,
       contextLevel: opts.level,
       fingerprint: fp
-    });
+    }, request) : "";
     if (cache?.has(key)) {
       const cached = cache.get(key);
       out.set(fp, { ...cached, fingerprint: fp });
       continue;
     }
-    const content = opts.level === "metadata" ? "" : await opts.readFile(f.location.file).catch(() => "");
-    const ctx = buildContext(f, opts.level, content);
-    const raw = await opts.client.complete({
-      system: TRIAGE_SYSTEM,
-      user: triageUserPrompt(ctx),
-      schema: TRIAGE_SCHEMA,
-      maxTokens: 512
-    });
+    const raw = await opts.client.complete(request);
     const verdict2 = {
       fingerprint: fp,
       exposureScore: raw.exposureScore,
@@ -13328,38 +13427,21 @@ var repoHeadRequest = (url, timeoutMs) => new Promise((resolve3) => {
 
 // ../qscan/dist/baseline.js
 init_dist();
+var AcceptedFingerprints = class extends Set {
+  counts;
+  constructor(counts, keys) {
+    super(keys);
+    this.counts = counts;
+  }
+};
 function applyBaseline2(findings, baseline) {
-  const resolved = baseline instanceof Set ? { version: BASELINE_VERSION, fingerprints: [...baseline] } : baseline;
+  const resolved = "fingerprints" in baseline ? baseline : {
+    version: BASELINE_VERSION,
+    fingerprints: [...baseline],
+    counts: baseline instanceof AcceptedFingerprints ? baseline.counts : void 0
+  };
   const { newFindings, suppressed } = applyBaseline(findings, resolved);
   return { kept: newFindings, suppressed };
-}
-async function readBaseline(path10) {
-  const { readFile: readFile9 } = await import("node:fs/promises");
-  let raw;
-  try {
-    raw = await readFile9(path10, "utf8");
-  } catch (cause) {
-    throw new Error(`could not read baseline file "${path10}": ${errMessage(cause)}`);
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`baseline file "${path10}" is not valid JSON: ${errMessage(cause)}`);
-  }
-  if (!isBaselineFile(parsed)) {
-    throw new Error(`baseline file "${path10}" is missing a string "fingerprints" array`);
-  }
-  return new Set(parsed.fingerprints);
-}
-function isBaselineFile(value) {
-  if (typeof value !== "object" || value === null)
-    return false;
-  const obj = value;
-  return Array.isArray(obj.fingerprints) && obj.fingerprints.every((f) => typeof f === "string");
-}
-function errMessage(cause) {
-  return cause instanceof Error ? cause.message : String(cause);
 }
 
 // ../qscan/dist/args.js
@@ -13665,7 +13747,8 @@ async function runQscan(opts, hooks = {}) {
     const extra = [...advisories.findings, ...provenance.findings];
     if (extra.length > 0) {
       result.findings = [...result.findings, ...extra].sort(compareFindings);
-      result.inventory = buildInventory(result.findings);
+      const independent = result.inventory.assets?.filter((a) => a.posture !== "quantum-vulnerable");
+      result.inventory = buildInventory(result.findings, independent);
     }
     auditDiagnostics = [...advisories.diagnostics, ...provenance.diagnostics];
   }
@@ -13681,8 +13764,8 @@ async function runQscan(opts, hooks = {}) {
   }
   let suppressed = [];
   if (options.baseline) {
-    const fingerprints = await readBaseline(options.baseline);
-    const split = applyBaseline2(result.findings, fingerprints);
+    const baseline = await loadBaseline(options.baseline, { strict: true });
+    const split = applyBaseline2(result.findings, baseline);
     result.findings = split.kept;
     suppressed = split.suppressed;
   }
@@ -13722,7 +13805,7 @@ async function runQscan(opts, hooks = {}) {
         suppressed,
         report: triaged.preflight,
         ...auditDiagnostics ? { auditDiagnostics } : {},
-        exitCode: EXIT.OK
+        exitCode
       };
     }
   }
@@ -13894,6 +13977,20 @@ function assertCheckConfig(checks, cfg) {
 
 // ../qprobe/dist/index.js
 init_dist();
+
+// ../qprobe/dist/report.js
+init_dist();
+function primaryComplete(r) {
+  const primary = r.mode === "ssh" ? r.ssh : r.tls;
+  return Boolean(primary && !primary.error);
+}
+function assessProbe(reports, inventory, complete = true) {
+  const probeComplete = complete && reports.length > 0 && reports.every(primaryComplete) && Number.isFinite(inventory.readinessScore);
+  return {
+    probeComplete,
+    inventory: probeComplete ? inventory : { ...inventory, readinessScore: null, readinessStatus: "unknown" }
+  };
+}
 
 // ../qprobe/dist/attest.js
 var AttestationError = class extends Error {
@@ -14775,9 +14872,6 @@ function parseTarget(input, defaultPort) {
   return { host, port };
 }
 
-// ../qprobe/dist/report.js
-init_dist();
-
 // ../qprobe/dist/index.js
 function resolveMode(target, mode) {
   if (mode !== "auto")
@@ -14836,7 +14930,7 @@ async function runProbe(opts) {
     reports.push(await probeEndpoint(target, mode, { servername: opts.servername, timeoutMs: opts.timeoutMs }));
   }
   const findings = reports.flatMap((r) => r.findings);
-  return { reports, findings, inventory: buildInventory(findings) };
+  return { reports, findings, ...assessProbe(reports, buildInventory(findings)) };
 }
 
 // ../sieve/dist/runner.js
@@ -16071,7 +16165,7 @@ var dsa = makeSignatureCategory("dsa", "ml-dsa");
 var slhDsa = makeSignatureCategory("slh-dsa", "slh-dsa");
 
 // ../sieve/dist/vectors.js
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join as join5 } from "node:path";
 function hexToBytes(hex) {
@@ -16218,7 +16312,7 @@ function loadVectors(dir) {
   for (const name of entries) {
     const path10 = join5(dir, name);
     const raw = readFileSync(path10);
-    const sha256 = createHash7("sha256").update(raw).digest("hex");
+    const sha256 = createHash8("sha256").update(raw).digest("hex");
     let doc;
     try {
       doc = JSON.parse(raw.toString("utf8"));
@@ -16500,7 +16594,8 @@ function overallVerdict(categories) {
     if (c.status === "fail")
       return "FAIL";
   }
-  return "PASS";
+  const checked = categories.some((c) => !ADVISORY_CATEGORIES.has(c.category) && c.status === "pass" && c.checks.some((check) => check.status === "pass"));
+  return checked ? "PASS" : "ERROR";
 }
 function buildReport(args) {
   return {
@@ -16548,6 +16643,18 @@ async function runSieve(opts) {
     throw new RangeError(`unknown parameter set: ${opts.param}`);
   }
   const sizes2 = sizesFor(opts.param);
+  const applicable = categoriesFor(sizes2.family, opts.timing ?? false);
+  const selected = opts.only && new Set(opts.only);
+  if (selected) {
+    if (selected.size === 0)
+      throw new RangeError("Select at least one Sieve category");
+    for (const name of selected) {
+      if (!applicable.some((c) => c.name === name)) {
+        throw new RangeError(`Unknown or unavailable category "${name}" for ${opts.param}. Available: ${applicable.map((c) => c.name).join(", ")}`);
+      }
+    }
+  }
+  const cats = selected ? applicable.filter((c) => selected.has(c.name)) : applicable;
   const iterations = opts.iterations ?? 32;
   const startedAt = /* @__PURE__ */ new Date();
   const t0 = performance.now();
@@ -16562,11 +16669,6 @@ async function runSieve(opts) {
   const pipelineDepth = opts.pipelineDepth ?? 16;
   const results = [];
   try {
-    let cats = categoriesFor(sizes2.family, opts.timing ?? false);
-    if (opts.only && opts.only.length > 0) {
-      const want = new Set(opts.only);
-      cats = cats.filter((c) => want.has(c.name));
-    }
     for (const cat of cats) {
       try {
         const res = await cat.run({
@@ -16674,6 +16776,9 @@ function fingerprintOf(f) {
   if (!f.ruleId || !f.location?.file) return void 0;
   return fingerprintFinding({
     ruleId: f.ruleId,
+    advisory: f.advisory,
+    title: f.title,
+    message: f.message,
     location: { file: f.location.file, snippet: f.location.snippet }
   });
 }
@@ -16711,8 +16816,12 @@ function conformanceResult(report2, workflowPath) {
       message: k.detail ?? ""
     }))
   );
-  const neverRan = report2.overall === "ERROR" || (report2.counts?.pass ?? 0) === 0;
-  if (neverRan && failing.length > 0) {
+  const noPasses = (report2.counts?.pass ?? 0) === 0;
+  const allHarnessErrors = failing.every((f) => f.message.startsWith("harness error:"));
+  const neverRan = report2.overall === "ERROR" || noPasses && (report2.overall !== "FAIL" || allHarnessErrors);
+  if (neverRan && !failing.length)
+    return crashedResult("Sieve", "No conformance checks completed.");
+  if (neverRan) {
     const impl = (report2.impl ?? []).join(" ");
     return {
       status: "failed",
@@ -16774,11 +16883,18 @@ async function runProbeCheck(target, iOwnThis) {
       );
     }
     const parsed = parseTarget(normalizeProbeTarget(target), DEFAULT_PROBE_PORT);
-    const { findings, inventory } = await runProbe({
+    const { findings, inventory, probeComplete } = await runProbe({
       targets: [parsed],
       mode: "auto",
       attest: { iOwnThis }
     });
+    if (!probeComplete || inventory.readinessScore === null) {
+      return {
+        ...scoredResult("qProbe", null, findings),
+        status: "failed",
+        summary: "qProbe could not complete the primary handshake. Readiness is unknown."
+      };
+    }
     return scoredResult("qProbe", inventory.readinessScore, findings);
   } catch (err) {
     return crashedResult("qProbe", err.message);
@@ -16921,7 +17037,7 @@ function readInputs(env = process.env) {
   let leadMonths;
   if (leadMonthsRaw !== "") {
     leadMonths = Number(leadMonthsRaw);
-    if (!Number.isInteger(leadMonths) || leadMonths < 0) {
+    if (!Number.isSafeInteger(leadMonths) || leadMonths < 0) {
       throw new TypeError(
         `Invalid lead-months "${leadMonthsRaw}"; expected a non-negative integer`
       );
@@ -17077,13 +17193,7 @@ function buildMandateSection(ev) {
 }
 function mandateGateRows(ev, opts = {}) {
   if (ev.hasViolation) return ev.findings.filter((v) => v.status === "violation");
-  const gated = ev.findings.filter((v) => !v.acknowledged);
-  if (opts.failNow) return gated;
-  if (opts.leadMonths !== void 0) {
-    const lead = opts.leadMonths;
-    return gated.filter((v) => v.monthsUntilDisallow !== null && v.monthsUntilDisallow <= lead);
-  }
-  return [];
+  return ev.findings.filter((row) => mandateGateFails({ ...ev, findings: [row] }, opts));
 }
 function describeMandateFailure(ev, opts = {}) {
   const rows = mandateGateRows(ev, opts);

@@ -6,6 +6,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) from 1.0.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Inventory locations contain only coordinates and file paths in JSON, evidence and Action reports. Regenerate older artifacts before sharing them.
+- Serial, worker and incremental scans apply consistent file filters and retain lockfiles, Git filenames, file counts and inventory assets. Hybrid groups keep distinct names. Scan caches account for enabled detectors, and triage caches account for the redacted request.
+- Baseline version 2 records accepted occurrence counts and distinguishes advisories by manifest, package and ID. Version 1 accepts one occurrence per source fingerprint. Review and regenerate old baselines to accept additional occurrences or specific advisories.
+- Dependency audits identify skipped checks and tool errors. Python auditing uses pinned requirements files without installing dependencies. Export pinned requirements for projects with only `pyproject.toml`.
+- TLS remediation uses Node's `minVersion` for TLS 1.3 and leaves ambiguous configurations for review. Verification requires a current target and rejects new occurrences of existing findings. Filename support matches the scanner.
+- Incomplete qProbe runs expose `probeComplete: false` and a null readiness score across the library, JSON, MCP and Action. Sieve rejects invalid category selections and reports an error if no non-advisory checks ran.
+- Triage previews preserve scan exit codes. Mandate gates use whole UTC calendar months. The [December standards review](docs/standards/pqc-standards.md) moves the general CNSA 2.0 use deadline to December 31, 2031 and updates TLS hybrid references to RFC 10024.
+- Refreshed the development dependency lockfile.
+
 ## [0.12.0] - 2026-08-14
 
 Minor: additions only. No existing shape changes, no exit code moves, and the
