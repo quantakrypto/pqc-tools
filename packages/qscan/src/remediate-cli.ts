@@ -7,17 +7,19 @@
  * (patch-policy + verify_fix) → verified patches are shown (`diff`), written
  * (`apply`), or opened as a DRAFT PR (`pr`). Never auto-merges.
  */
-import { readFile as fsReadFile, writeFile as fsWriteFile } from "node:fs/promises";
+import { writeFile as fsWriteFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
 
 import {
   scan,
+  checkPatchPolicy,
   codemodFor,
   remediateFindings,
   isManifestFile,
   fingerprintFinding,
+  verifyFix,
   withWorktree,
 } from "@quantakrypto/core";
 import type { Finding, Patch, ScanResult, VerifiedPatch, RejectedPatch } from "@quantakrypto/core";
@@ -29,6 +31,7 @@ import {
   planBase,
   planOptionError,
   readPlanSource,
+  readRemediationSource,
   savePlan,
   verifyPlan,
 } from "./remediate-plan.js";
@@ -221,7 +224,7 @@ export async function runRemediate(
   const replay = existing
     ? await loadPlan(existing, options.approvePlan, options.applyLlm)
     : undefined;
-  const readFile = hooks.readFile ?? ((abs: string) => fsReadFile(abs, "utf8"));
+  const readFile = hooks.readFile ?? readRemediationSource;
   const writeFile =
     hooks.writeFile ?? ((abs: string, content: string) => fsWriteFile(abs, content, "utf8"));
   const scanFn = hooks.scanFn ?? ((r: string) => scan({ root: r }));
@@ -241,9 +244,10 @@ export async function runRemediate(
     const originals = await verifyPlan(root, plan, findings, policy, !!options.applyPlan);
     const written = options.applyPlan ? plan.patches.map((p) => p.path) : [];
     return {
-      output: options.applyPlan
-        ? "Applied reviewed plan " + planDigest + "\nWrote " + written.join(", ")
-        : planReview(plan.patches, originals, planDigest),
+      output:
+        (options.applyPlan
+          ? "Applied reviewed plan " + planDigest + "\nWrote " + written.join(", ")
+          : planReview(plan.patches, originals, planDigest)) + deferredEdits(plan.patches),
       exitCode: REMEDIATE_EXIT.OK,
       written,
       planDigest,
@@ -256,8 +260,8 @@ export async function runRemediate(
   const maxLlm = options.maxLlm ?? DEFAULT_MAX_LLM;
   let llmCalls = 0;
   let llmCapHit = false;
-  let baseLlmSource = hooks.llmPatchSource;
-  if (!baseLlmSource && options.llm) {
+  let baseLlmSource = options.llm === true ? hooks.llmPatchSource : undefined;
+  if (!baseLlmSource && options.llm === true) {
     const key = hooks.resolveKey ? hooks.resolveKey() : envKey(provider);
     if (!key) {
       stderr(
@@ -316,20 +320,48 @@ export async function runRemediate(
     return c;
   };
 
-  const rem = await remediateFindings(findings, {
-    readContent,
-    patchSource,
-    policy,
-  });
-
+  // Check eligibility before reading files or proposing edits, including on
+  // the model path. The pipeline checks each returned patch again.
+  const deterministic: Finding[] = [];
+  const others: Finding[] = [];
+  const rejected: RejectedPatch[] = [];
+  for (const finding of findings) {
+    const decision = checkPatchPolicy(
+      {
+        path: finding.location.file,
+        ruleId: finding.ruleId,
+        source: "codemod",
+        newContent: "",
+      },
+      policy,
+    );
+    if (!decision.allowed) {
+      rejected.push({ finding, reason: decision.reason ?? "rejected by patch policy" });
+    } else {
+      (codemodFor(finding) ? deterministic : others).push(finding);
+    }
+  }
+  // A plan contains a single full replacement per file. Verify codemods first
+  // so an earlier model candidate cannot displace a deterministic edit.
   const byPath = new Map<string, VerifiedPatch>();
-  for (const vp of rem.applied) if (!byPath.has(vp.patch.path)) byPath.set(vp.patch.path, vp);
+  for (const group of [deterministic, others]) {
+    const pending = group.filter((f) => !byPath.has(f.location.file));
+    if (group === others && !llmSource) {
+      for (const finding of pending)
+        rejected.push({ finding, reason: "no deterministic fix available" });
+      continue;
+    }
+    const rem = await remediateFindings(pending, { readContent, patchSource, policy });
+    for (const vp of rem.applied) if (!byPath.has(vp.patch.path)) byPath.set(vp.patch.path, vp);
+    for (const r of rem.rejected) rejected.push(r);
+  }
   const patches = [...byPath.values()];
+  const deferred = deferredEdits(patches.map((vp) => vp.patch));
 
   if (patches.length === 0) {
     return {
       output:
-        summarize(findings, patches, rem.rejected, options.mode, []) +
+        summarize(findings, patches, rejected, options.mode, []) +
         (options.savePlan ? "\nNo verified edits. No plan saved." : ""),
       exitCode: REMEDIATE_EXIT.OK,
       written: [],
@@ -342,18 +374,10 @@ export async function runRemediate(
     const planDigest = await savePlan(options.savePlan, plan);
     return {
       output:
-        summarize(
-          findings,
-          patches,
-          rem.rejected,
-          options.mode,
-          [],
-          [],
-          llmCapHit ? maxLlm : 0,
-          true,
-        ) +
+        summarize(findings, patches, rejected, options.mode, [], [], llmCapHit ? maxLlm : 0, true) +
         "\nSaved a private plan containing complete replacement files. Keep it out of version control.\n\n" +
-        planReview(plan.patches, originals, planDigest),
+        planReview(plan.patches, originals, planDigest) +
+        deferred,
       exitCode: REMEDIATE_EXIT.OK,
       written: [],
       planDigest,
@@ -366,13 +390,15 @@ export async function runRemediate(
     const plan: DraftPrPlan = {
       branch: `quantakrypto/remediate-${suffix}`,
       title: `qremediate: migrate ${patches.length} quantum-vulnerable finding(s)`,
-      body: prBody(patches, rem.rejected, options),
+      body: prBody(patches, rejected, options),
       patches: patches.map((vp) => ({ path: vp.patch.path, newContent: vp.patch.newContent })),
     };
     try {
       const { url } = await openPr(plan);
       return {
-        output: `qremediate: opened a DRAFT PR${url ? ` (${url})` : ""} on branch ${plan.branch} with ${patches.length} verified fix(es). Nothing was merged — review it.`,
+        output:
+          `qremediate: opened a DRAFT PR${url ? ` (${url})` : ""} on branch ${plan.branch} with ${patches.length} verified fix(es). Nothing was merged — review it.` +
+          deferred,
         exitCode: REMEDIATE_EXIT.OK,
         written: plan.patches.map((p) => p.path),
       };
@@ -414,15 +440,30 @@ export async function runRemediate(
       summarize(
         findings,
         patches,
-        rem.rejected,
+        rejected,
         options.mode,
         written,
         heldBack,
         llmCapHit ? maxLlm : 0,
-      ),
+      ) +
+      deferred,
     exitCode: REMEDIATE_EXIT.OK,
     written,
   };
+}
+
+/** Report actual remaining matches, accounting for codemods that clear sibling findings too. */
+function deferredEdits(patches: Patch[]): string {
+  const remaining = patches.flatMap((p) => verifyFix(p.newContent, { filename: p.path }).findings);
+  if (!remaining.length) return "";
+  return (
+    "\nDeferred " +
+    remaining.length +
+    " same-file finding(s). Review after applying the selected edits.\n" +
+    remaining
+      .map((f) => "  - " + f.ruleId + " " + f.location.file + ":" + f.location.line)
+      .join("\n")
+  );
 }
 
 function planReview(patches: Patch[], originals: Map<string, string>, digest: string): string {

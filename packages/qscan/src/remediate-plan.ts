@@ -9,6 +9,7 @@ import {
   VERSION,
   codemodFor,
   fingerprintFinding,
+  parseBoundedJson,
   remediateFindings,
   type Finding,
   type Patch,
@@ -16,6 +17,9 @@ import {
   type VerifiedPatch,
 } from "@quantakrypto/core";
 import type { RemediateOptions } from "./remediate-cli.js";
+import { readBoundedFile } from "./local-json.js";
+
+const MAX_PLAN_BYTES = 16 * 1024 * 1024;
 
 interface Entry extends Patch {
   line: number;
@@ -82,9 +86,15 @@ async function target(root: string, file: string) {
 }
 
 /** Validate the input before exposing it to an optional provider during planning. */
+export async function readRemediationSource(abs: string): Promise<string> {
+  const bytes = await readFile(abs);
+  if (!isUtf8(bytes) || bytes.includes(0))
+    throw new Error("Expected UTF-8 source text for remediation");
+  return bytes.toString("utf8");
+}
+
 export async function readPlanSource(root: string, file: string): Promise<string> {
-  const { abs } = await target(root, file);
-  return readFile(abs, "utf8");
+  return readRemediationSource((await target(root, file)).abs);
 }
 
 function validText(value: unknown): value is string {
@@ -161,20 +171,21 @@ export function createPlan(
 
 export async function savePlan(file: string, plan: Plan): Promise<string> {
   const bytes = JSON.stringify(plan, null, 2) + "\n";
+  if (Buffer.byteLength(bytes) > MAX_PLAN_BYTES)
+    throw new Error("Remediation plan exceeds 16 MiB. Select a smaller project or file");
   await writeFile(file, bytes, { flag: "wx", mode: 0o600 });
   return hash(bytes);
 }
 
 export async function loadPlan(file: string, approve?: string, applyLlm = false) {
   if (!(await lstat(file)).isFile()) throw new Error("Expected a regular plan file");
-  const bytes = await readFile(file);
+  const bytes = await readBoundedFile(file, MAX_PLAN_BYTES);
   const planDigest = hash(bytes);
   if (approve !== undefined && approve !== planDigest)
     throw new Error("Plan digest differs from the approved SHA-256. Review the plan again");
-  if (!isUtf8(bytes)) throw new Error("Invalid plan encoding");
   let plan: Plan;
   try {
-    plan = JSON.parse(bytes.toString("utf8"));
+    plan = parseBoundedJson(bytes, MAX_PLAN_BYTES) as Plan;
   } catch {
     throw new Error("Invalid plan JSON");
   }

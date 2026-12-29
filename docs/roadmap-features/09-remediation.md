@@ -22,6 +22,10 @@ If you want model proposals, add `--llm` when saving. A plan containing any mode
 
 The CLI creates a new file exclusively with mode `0600` on POSIX systems. It reports when no verified proposal is available and leaves no empty plan. Format version 1 stores the tool version and one verified proposal per target. Each entry records a relative path, rule, source, line, optional column, finding fingerprint, original file SHA-256 and full proposed text. There are no timestamps or absolute checkout paths in the metadata. Identical verified inputs and proposals yield identical plan bytes. The review displays changes with control characters escaped. Keep the reviewed digest separate from the artifact. Computing approval automatically from the current file discards the protection against a change since review.
 
+Plans have a 16 MiB limit on both save and load. The reader rejects duplicate JSON member names, including escaped equivalents. Source files must pass the path policy and UTF-8 checks before a proposal request. Model hooks run only when explicitly enabled.
+
+Each file receives at most one replacement. A verified codemod takes priority even when a different finding appears earlier in the file. Review and application report any remaining findings in edited files. Run another pass after applying the selected edits to address those deferred findings.
+
 ## Audit and limits
 
 The previous workflow generated new proposals on each run, so an approval on a later invocation could write an edit that nobody had reviewed. The saved plan now binds approval to the complete artifact. A fresh scan must still find each target at its recorded coordinates. The original bytes must match, the current deterministic codemod must reproduce any proposal labeled as a codemod, and every patch must pass the current policy and verification pipeline. A different version, edited input, duplicate target, missing finding or failed check stops the entire application before it writes.

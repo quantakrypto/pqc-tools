@@ -14776,6 +14776,7 @@ init_dist();
 
 // ../qscan/dist/remediate-plan.js
 init_dist();
+var MAX_PLAN_BYTES = 16 * 1024 * 1024;
 
 // ../qscan/dist/remediate-cli.js
 var exec2 = promisify4(execFile4);

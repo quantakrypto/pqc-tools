@@ -261,3 +261,81 @@ test("plan flags require explicit separate approval and keep replay offline", ()
   ])
     assert.equal(parseRemediateArgs(args).kind, "error", args.join(" "));
 });
+
+test("provider hooks require opt-in and never receive protected or undecodable content", async (t) => {
+  const { base, root, a, file } = await fixture(t);
+  let calls = 0;
+  const hooks = {
+    llmPatchSource: async () => {
+      calls++;
+      return null;
+    },
+  };
+  await writeFile(a, source);
+  await runRemediate(base, hooks);
+  await runRemediate({ ...base, savePlan: file }, hooks);
+  assert.equal(calls, 0);
+  await rename(a, join(root, ".env.ts"));
+  const protectedResult = await runRemediate({ ...base, llm: true, savePlan: file }, hooks);
+  assert.match(protectedResult.output, /protected path/);
+  assert.equal(calls, 0);
+  await writeFile(a, Buffer.concat([Buffer.from(source + "// "), Buffer.from([0xff])]));
+  for (const savePlan of [file, undefined]) {
+    await assert.rejects(() => runRemediate({ ...base, llm: true, savePlan }, hooks), /UTF-8/);
+    assert.equal(calls, 0);
+  }
+  await assert.rejects(() => stat(file), /ENOENT/);
+});
+
+test("codemods take priority over earlier same-file model edits and disclose surviving rules", async (t) => {
+  const { base, file, a, apply } = await fixture(t);
+  await writeFile(a, source + legacy);
+  const hooks = {
+    llmPatchSource: async () => assert.fail("the file already has a verified codemod"),
+  };
+  const saved = await runRemediate({ ...base, llm: true, savePlan: file }, hooks);
+  const plan = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(plan.patches.length, 1);
+  assert.equal(plan.patches[0].source, "codemod");
+  const review = await runRemediate({ ...base, reviewPlan: file });
+  const applied = await runRemediate(apply(saved.planDigest!));
+  for (const result of [saved, review, applied]) {
+    assert.match(result.output, /Deferred 1 same-file/);
+    assert.match(result.output, /node-crypto-ecdh a\.ts:1/);
+  }
+  assert.equal(await readFile(a, "utf8"), source + legacy.replace("1.1", "1.3"));
+  await writeFile(a, source + legacy);
+  const direct = await runRemediate({ ...base, mode: "apply", llm: true }, hooks);
+  assert.match(direct.output, /Deferred 1 same-file/);
+  assert.equal(await readFile(a, "utf8"), source + legacy.replace("1.1", "1.3"));
+});
+
+test("plan parsing rejects duplicate members at any level, even with a newly approved digest", async (t) => {
+  const { base, file, a, apply } = await fixture(t);
+  await runRemediate({ ...base, savePlan: file });
+  const original = await readFile(file, "utf8");
+  for (const bytes of [
+    original.replace('"version":', '"version": 2, "version":'),
+    original.replace('"newContent":', '"newContent": "other", "newContent":'),
+    original.replace('"newContent":', '"new\\u0043ontent": "other", "newContent":'),
+  ]) {
+    await writeFile(file, bytes);
+    await assert.rejects(() => runRemediate({ ...base, reviewPlan: file }), /Invalid plan JSON/);
+    await assert.rejects(() => runRemediate(apply(checksum(bytes))), /Invalid plan JSON/);
+    assert.equal(await readFile(a, "utf8"), legacy);
+  }
+});
+
+test("saving and loading enforce the same plan byte limit before writing or parsing", async (t) => {
+  const { base, file, dir } = await fixture(t);
+  await runRemediate({ ...base, savePlan: file });
+  const plan = JSON.parse(await readFile(file, "utf8"));
+  const size = 16 * 1024 * 1024;
+  plan.patches[0].newContent = "é".repeat(size / 2);
+  const { savePlan, loadPlan } = await import("../src/remediate-plan.js");
+  const destination = join(dir, "big.json");
+  await assert.rejects(() => savePlan(destination, plan), /16 MiB/);
+  await assert.rejects(() => stat(destination), /ENOENT/);
+  await writeFile(destination, Buffer.alloc(size + 1));
+  await assert.rejects(() => loadPlan(destination), /16777216 bytes/);
+});
