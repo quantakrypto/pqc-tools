@@ -11,6 +11,7 @@
  * Zero runtime dependencies — argument parsing is hand-rolled below.
  */
 
+import { createRequire } from "node:module";
 import { runSieve } from "./index.js";
 import { formatHuman, formatJson } from "./report.js";
 import { isParamSet, PARAM_SETS, type ParamSet } from "./sizes.js";
@@ -53,6 +54,7 @@ OPTIONS:
                        the SUT is untrusted code; by default Sieve scrubs the env
                        to a minimal allow-list. Only for trusted local impls.
   --json               Emit the report as JSON instead of human-readable text.
+  --version            Print the installed sieve version and exit.
   -h, --help           Show this help.
 
 EXIT: 0 = PASS, 1 = FAIL or ERROR, 2 = usage error.`;
@@ -165,6 +167,11 @@ function parseArgs(argv: readonly string[]): CliOptions {
 }
 
 async function main(): Promise<number> {
+  if (process.argv.length === 3 && process.argv[2] === "--version") {
+    const manifest = createRequire(import.meta.url)("../package.json") as { version: string };
+    console.log(`sieve ${manifest.version}`);
+    return 0;
+  }
   let opts: CliOptions;
   try {
     opts = parseArgs(process.argv.slice(2));

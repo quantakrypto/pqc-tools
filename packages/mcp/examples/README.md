@@ -19,9 +19,7 @@ The `direction`/`note` wrappers are illustrative metadata; on the wire only the
 `message` payloads are sent (newline-delimited over stdio, or as the `POST /mcp`
 body over HTTP).
 
-The `explain_finding` / detector text shown reflects a populated `@quantakrypto/core`;
-with the current stub the catalog may be empty, but the protocol shapes are
-identical.
+The responses come from the packaged server. Use the request IDs to match replies when sending several requests without waiting for each response.
 
 ### Replaying over HTTP
 

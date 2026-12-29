@@ -12,8 +12,7 @@
 #      this workflow manually with confirm = "publish".
 # The @quantakrypto/action package is distributed as a GitHub Action via
 # `uses: quantakrypto/pqc-tools/packages/action@v1` (its dist/ is committed and
-# kept fresh by the `action dist is fresh` CI gate), so it is NOT published to
-# npm — see the commented step at the end of the publish job.
+# kept fresh by the `action dist is fresh` CI gate). It is private on npm.
 name: Release
 
 on:
@@ -41,8 +40,18 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 20
+          node-version: 24
           registry-url: "https://registry.npmjs.org"
+      - name: Verify the release tag and all package versions
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            node scripts/check-release.mjs "$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            echo "::error::The release must carry a version tag"
+            exit 1
+          else
+            node scripts/check-release.mjs
+          fi
       - run: npm ci
       - run: npm run build
       - run: npm test
@@ -71,7 +80,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 20
+          node-version: 24
           registry-url: "https://registry.npmjs.org"
       - run: npm ci
       - run: npm run build
@@ -100,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           count=0
-          for dir in packages/*/; do
+          for dir in packages/{core,qprobe,agent,mcp,qscan,sieve}/; do
             manifest="${dir}package.json"
             [ -f "$manifest" ] || continue
             if [ "$(node -p "require('./$manifest').private === true")" = "true" ]; then
@@ -118,6 +127,21 @@ jobs:
             fi
           done
           echo "Published ${count} new package version(s)."
+
+      - name: Verify public npm releases before updating consumers
+        run: |
+          set -euo pipefail
+          for dir in packages/{core,qprobe,agent,mcp,qscan,sieve}; do
+            name="$(node -p "require('./$dir/package.json').name")"
+            version="$(node -p "require('./$dir/package.json').version")"
+            for attempt in {1..12}; do
+              if [[ "$(npm view "$name@$version" version --prefer-online --fetch-retries=1)" == "$version" ]]; then
+                break
+              fi
+              if [[ "$attempt" == 12 ]]; then echo "::error::$name@$version is unavailable"; exit 1; fi
+              sleep 5
+            done
+          done
 
       # Keep EVERY moving major-version Action tag pointing at the just-released
       # commit so no `uses: quantakrypto/pqc-tools/packages/action@vN` serves a
@@ -151,3 +175,19 @@ jobs:
             git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${t}"
             echo "moved the ${t} Action tag -> ${GITHUB_SHA}"
           done
+
+  mirror:
+    needs: publish
+    if: ${{ github.event_name == 'release' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/github-packages.yml
+
+  registry:
+    needs: publish
+    if: ${{ github.event_name == 'release' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/mcp-registry.yml
