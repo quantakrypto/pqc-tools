@@ -1,13 +1,8 @@
 # @quantakrypto/mcp
 
-A **Model Context Protocol (MCP) server** that gives AI coding agents post-quantum
-readiness superpowers. It scans code for classical (quantum-vulnerable) asymmetric
-cryptography and recommends NIST post-quantum / hybrid migrations, all backed by
-[`@quantakrypto/core`](../core).
+A **Model Context Protocol (MCP) server** for identifying cryptographic dependencies, assessing post-quantum readiness and reviewing migration changes.
 
-- **Zero runtime dependencies.** The MCP / JSON-RPC 2.0 protocol is implemented
-  from scratch on Node built-ins (`node:readline`, `node:http`, `node:process`).
-  The only dependency is `@quantakrypto/core`.
+- **Runtime.** The server uses Node built-ins for MCP and JSON-RPC 2.0, [`@quantakrypto/core`](../core) for analysis and [`@quantakrypto/qprobe`](../qprobe) for authorized endpoint checks.
 - **Two transports.** A `stdio` transport (the `quantakrypto-mcp` bin) for local agents
   like Claude, and a hostable `http` transport for running quantakrypto as a remote
   service (see [HOSTING.md](./HOSTING.md)). quantakrypto also runs a **hosted,
@@ -55,7 +50,7 @@ framing). Supported methods:
 | `initialize` | Replies with `protocolVersion`, `capabilities.tools.listChanged = false`, and `serverInfo { name: "quantakrypto", version }`. |
 | `notifications/initialized` | Notification; no response. |
 | `ping` | Replies `{}`. |
-| `tools/list` | Lists all tools with JSON-Schema `inputSchema`. |
+| `tools/list` | Lists the enabled tools with display titles, descriptions, JSON Schema inputs and behavior hints. |
 | `tools/call` | Runs a tool, returns `{ content: [...], isError? }`. |
 
 Unknown methods return JSON-RPC error `-32601`; bad params return `-32602`;
@@ -63,7 +58,17 @@ unparseable input returns `-32700`; non-request objects return `-32600`.
 
 ## Tools
 
-Each tool returns MCP content: `{ content: [{ type: "text", text }], isError? }`.
+Each tool returns MCP content in the form `{ content: [{ type: "text", text }], isError? }`.
+
+The local stdio server exposes 17 built-in tools. The default HTTP server exposes 12 tools that work on submitted data or the built-in catalog. Each built-in advertises a display name in `title` and `annotations.title`. The annotations describe expected behavior. Authentication, tool availability and filesystem restrictions are enforced independently.
+
+| Tool group | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
+| --- | --- | --- | --- | --- |
+| Content and catalog tools, including `apply_triage` and `apply_verified_patch` | true | false | true | false |
+| Local reads with `scan_path`, `inventory_crypto`, `generate_cbom` and `plan_migration` | true | false | true | false |
+| `probe_endpoint`, which initiates new network handshakes on every authorized call | true | false | false | true |
+
+For custom tools, declare `title` and `annotations` on the `ToolDefinition`. The server preserves the supplied metadata and leaves omitted hints unspecified.
 
 ### `scan_path`
 
@@ -136,9 +141,7 @@ List the quantakrypto detector catalog (ids + descriptions). No input.
 
 ### `generate_cbom`
 
-Scan a path and emit a **CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)**
-of the classical cryptographic assets found, for compliance / supply-chain
-tooling. Reads the filesystem, so it is gated like `scan_path` over HTTP.
+Scan a path and return a **CycloneDX 1.6 Cryptographic Bill of Materials (CBOM)** covering findings and independently observed assets. This reads the filesystem and follows the same HTTP restrictions as `scan_path`.
 
 ```json
 {
@@ -220,13 +223,7 @@ is reachable by untrusted peers:
 - **Bearer-token auth.** Set `QUANTAKRYPTO_MCP_TOKEN` and every `/mcp` request must
   send `Authorization: Bearer <token>`, else `401`. With no token set, only the
   loopback bind is allowed.
-- **Filesystem tools are disabled by default.** `scan_path`, `inventory_crypto`,
-  `generate_cbom` and `plan_migration` read arbitrary server paths, so over HTTP
-  they are exposed only when `QUANTAKRYPTO_MCP_ALLOW_FS=1`. The knowledge /
-  copilot tools that take no path (`explain_finding`, `suggest_hybrid`,
-  `list_rules`, `get_fix_examples`, `verify_fix`, `check_dependency`,
-  `compare_scans`, `score_delta`, `triage_findings`, `apply_triage`, `remediate_findings`) are
-  always available. `tools/list` and `tools/call` both reflect the gating.
+- **Filesystem tools are disabled by default.** The HTTP server exposes `scan_path`, `inventory_crypto`, `generate_cbom` and `plan_migration` only with `QUANTAKRYPTO_MCP_ALLOW_FS=1`. The 12 tools that work on submitted data or the catalog remain available by default (`explain_finding`, `suggest_hybrid`, `list_rules`, `get_fix_examples`, `verify_fix`, `check_dependency`, `compare_scans`, `score_delta`, `triage_findings`, `apply_triage`, `remediate_findings` and `apply_verified_patch`). The same restrictions apply to `tools/list` and `tools/call`.
 - **The networked probe tool is disabled by default.** `probe_endpoint` (active
   TLS/SSH probing) is the only tool that opens a socket. Over HTTP it is exposed
   only when `QUANTAKRYPTO_MCP_ALLOW_NETWORK=1` — a hosted server should not probe

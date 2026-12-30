@@ -76,7 +76,13 @@ export class McpServer {
   /** The public descriptors of all registered tools (sorted by name). */
   listTools(): ToolDescriptor[] {
     return [...this.tools.values()]
-      .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
+      .map(({ name, title, description, inputSchema, annotations }) => ({
+        name,
+        ...(title !== undefined && { title }),
+        description,
+        inputSchema,
+        ...(annotations && { annotations: { ...annotations } }),
+      }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 

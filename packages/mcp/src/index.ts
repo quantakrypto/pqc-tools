@@ -28,6 +28,7 @@ export type {
   JsonRpcResponse,
   JsonRpcSuccess,
   JsonRpcFailure,
+  ToolAnnotations,
   ToolDefinition,
   ToolDescriptor,
   ToolResult,
@@ -63,9 +64,7 @@ export function createQuantakryptoServer(options: CreateServerOptions = {}): Mcp
     info: { name: SERVER_NAME, version: options.version ?? SERVER_VERSION },
     instructions:
       "quantakrypto checks code for quantum-vulnerable cryptography and recommends " +
-      "post-quantum (NIST PQC) migrations. Use scan_path / inventory_crypto to " +
-      "assess a path, list_rules to see detectors, and explain_finding / " +
-      "suggest_hybrid for remediation guidance.",
+      "post-quantum migrations. Use tools/list to discover the tools available on this server.",
   });
   for (const tool of options.tools ?? quantakryptoTools) {
     server.registerTool(tool);

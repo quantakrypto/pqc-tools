@@ -24,7 +24,7 @@ import {
   allowedOriginHosts,
 } from "../src/http.js";
 import { quantakryptoTools, FS_TOOL_NAMES, NETWORK_TOOL_NAMES } from "../src/tools.js";
-import type { ToolDefinition, ToolContext } from "../src/protocol.js";
+import type { ToolDefinition, ToolContext, ToolDescriptor } from "../src/protocol.js";
 import { McpServer } from "../src/server.js";
 
 /* ----------------------------- pure: config ------------------------------- */
@@ -239,12 +239,35 @@ test("end-to-end: FS tools off by default in tools/list and tools/call", async (
   try {
     const listRes = await rpc(base, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     assert.equal(listRes.status, 200);
-    const list = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
-    const names = list.result.tools.map((t) => t.name);
-    assert.equal(names.includes("scan_path"), false);
-    assert.equal(names.includes("inventory_crypto"), false);
-    assert.equal(names.includes("generate_cbom"), false);
-    assert.ok(names.includes("list_rules"));
+    const list = (await listRes.json()) as { result: { tools: ToolDescriptor[] } };
+    const tools = list.result.tools;
+    assert.deepEqual(
+      tools.map((tool) => tool.name),
+      [
+        "apply_triage",
+        "apply_verified_patch",
+        "check_dependency",
+        "compare_scans",
+        "explain_finding",
+        "get_fix_examples",
+        "list_rules",
+        "remediate_findings",
+        "score_delta",
+        "suggest_hybrid",
+        "triage_findings",
+        "verify_fix",
+      ],
+    );
+    for (const tool of tools) {
+      assert.ok(tool.title && tool.annotations?.title === tool.title, tool.name);
+      assert.equal(tool.annotations.readOnlyHint, true, tool.name);
+      assert.equal(tool.annotations.destructiveHint, false, tool.name);
+      assert.equal(tool.annotations.idempotentHint, true, tool.name);
+      assert.equal(tool.annotations.openWorldHint, false, tool.name);
+    }
+    const init = await rpc(base, { jsonrpc: "2.0", id: 3, method: "initialize" });
+    const { result } = (await init.json()) as { result: { instructions: string } };
+    assert.doesNotMatch(result.instructions, /scan_path|inventory_crypto/);
 
     // Calling a gated-off tool fails as an unknown tool (InvalidParams).
     const callRes = await rpc(base, {

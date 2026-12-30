@@ -11,7 +11,7 @@ It walks through a full lifecycle:
 1. `initialize` handshake (and its response advertising `serverInfo` + capabilities)
 2. the `notifications/initialized` notification (no response is returned)
 3. a `ping` keepalive
-4. `tools/list` (the complete tool catalog with input schemas)
+4. `tools/list` (the local tool catalog with titles, annotations and input schemas)
 5. two `tools/call` invocations (`suggest_hybrid`, `explain_finding`)
 6. an error case: an unknown method returning JSON-RPC error `-32601`
 

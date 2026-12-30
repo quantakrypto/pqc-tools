@@ -326,6 +326,7 @@
     "SERVER_VERSION",
     "ServerInfo",
     "TextContent",
+    "ToolAnnotations",
     "ToolDefinition",
     "ToolDescriptor",
     "ToolResult",
