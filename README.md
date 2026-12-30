@@ -91,6 +91,21 @@ Each package README has the full options reference and more examples:
 [core](packages/core/README.md) ·
 [agent](packages/agent/README.md).
 
+## Agent skills
+
+List the available skills or install one by name with the Skills CLI.
+
+```sh
+npx skills add quantakrypto/pqc-tools --list
+npx skills add quantakrypto/pqc-tools --skill pqc-scan
+```
+
+- [pqc-scan](skills/pqc-scan/SKILL.md) assesses a local project and highlights gaps in scan coverage.
+- [crypto-inventory](skills/crypto-inventory/SKILL.md) exports a CycloneDX CBOM with parameter sets and evidence.
+- [pqc-migration](skills/pqc-migration/SKILL.md) turns findings into a phased migration plan with optional local patch review.
+- [pqc-review](skills/pqc-review/SKILL.md) compares two revisions and checks whether the results support a regression claim.
+- [crypto-agility](skills/crypto-agility/SKILL.md) validates manifests and verifies v2 evidence offline.
+
 ## Using quantakrypto alongside a PQC library (liboqs / OQS)
 
 quantakrypto **does not implement post-quantum cryptography, by design** — it is
