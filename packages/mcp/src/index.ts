@@ -61,7 +61,11 @@ export interface CreateServerOptions {
  */
 export function createQuantakryptoServer(options: CreateServerOptions = {}): McpServer {
   const server = new McpServer({
-    info: { name: SERVER_NAME, version: options.version ?? SERVER_VERSION },
+    info: {
+      name: SERVER_NAME,
+      version: options.version ?? SERVER_VERSION,
+      websiteUrl: "https://quantakrypto.com/mcp",
+    },
     instructions:
       "quantakrypto checks code for quantum-vulnerable cryptography and recommends " +
       "post-quantum migrations. Use tools/list to discover the tools available on this server.",

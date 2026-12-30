@@ -3,6 +3,7 @@
   "name": "io.github.quantakrypto/pqc-tools",
   "title": "quantakrypto pqc-tools",
   "description": "Scan code for quantum-vulnerable cryptography and get NIST post-quantum migration guidance.",
+  "websiteUrl": "https://quantakrypto.com/mcp",
   "repository": {
     "url": "https://github.com/quantakrypto/pqc-tools",
     "source": "github"

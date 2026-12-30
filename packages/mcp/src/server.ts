@@ -39,6 +39,7 @@ import { RESOURCES, PROMPTS, readResource, getPrompt } from "./resources.js";
 export interface ServerInfo {
   name: string;
   version: string;
+  websiteUrl?: string;
 }
 
 export interface McpServerOptions {
@@ -208,7 +209,11 @@ export class McpServer {
         resources: { listChanged: false },
         prompts: { listChanged: false },
       },
-      serverInfo: { name: this.info.name, version: this.info.version },
+      serverInfo: {
+        name: this.info.name,
+        version: this.info.version,
+        ...(this.info.websiteUrl && { websiteUrl: this.info.websiteUrl }),
+      },
     };
     if (this.instructions) result.instructions = this.instructions;
     return result;
