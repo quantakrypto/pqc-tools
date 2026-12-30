@@ -134,9 +134,20 @@ export interface JsonSchema {
   [key: string]: unknown;
 }
 
+/** Advisory MCP tool metadata. Authorization is enforced separately by the transport. */
+export interface ToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 /** The public descriptor of a tool, as returned by `tools/list`. */
 export interface ToolDescriptor {
   name: string;
+  title?: string;
+  annotations?: ToolAnnotations;
   description: string;
   inputSchema: JsonSchema;
 }

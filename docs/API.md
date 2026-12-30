@@ -328,7 +328,7 @@ Public entry: `packages/qscan/src/index.ts` - 61 exported symbols.
 
 ## @quantakrypto/mcp
 
-Public entry: `packages/mcp/src/index.ts` - 25 exported symbols.
+Public entry: `packages/mcp/src/index.ts` - 26 exported symbols.
 
 | Symbol | Kind | Summary |
 | --- | --- | --- |
@@ -350,6 +350,7 @@ Public entry: `packages/mcp/src/index.ts` - 25 exported symbols.
 | `SERVER_VERSION` | const | The version reported by the server (kept in sync with @quantakrypto/core). |
 | `ServerInfo` | interface | Identifying info advertised to clients during `initialize`. |
 | `TextContent` | interface | A single piece of MCP content. We only emit text content in this server. |
+| `ToolAnnotations` | interface | Advisory MCP tool metadata. Authorization is enforced separately by the transport. |
 | `ToolDefinition` | interface | A registered tool: descriptor plus its async handler. |
 | `ToolDescriptor` | interface | The public descriptor of a tool, as returned by `tools/list`. |
 | `ToolResult` | interface | The result envelope returned by a `tools/call`. |

@@ -59,6 +59,7 @@ test("stdio loop frames responses as newline-delimited JSON", async () => {
   assert.equal(second.id, 2);
   assert.ok(Array.isArray(second.result.tools));
   assert.equal(second.result.tools.length, 17);
+  assert.deepEqual(second.result.tools, server.listTools());
 });
 
 test("stdio loop replies with a parse error on malformed JSON", async () => {

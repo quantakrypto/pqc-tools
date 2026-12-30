@@ -207,11 +207,26 @@ function summarizeScan(result: ScanResult): string {
 // Tool definitions
 // ---------------------------------------------------------------------------
 
+/** Opt each built-in into these hints explicitly. Never infer safety from a tool name. */
+function readOnlyTool(title: string, { openWorldHint = false, idempotentHint = true } = {}) {
+  return {
+    title,
+    // Older MCP clients use annotations.title for the display name.
+    annotations: {
+      title,
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint,
+      openWorldHint,
+    },
+  };
+}
+
 const scanPathTool: ToolDefinition = {
   name: "scan_path",
+  ...readOnlyTool("Scan a file or directory"),
   description:
-    "Scan a file or directory for classical (quantum-vulnerable) asymmetric " +
-    "cryptography using quantakrypto. Returns a readiness summary and findings.",
+    "Read a local path and report cryptographic findings and post-quantum readiness. Choose JSON for the full report, which may include source snippets.",
   inputSchema: {
     type: "object",
     properties: {
@@ -223,7 +238,7 @@ const scanPathTool: ToolDefinition = {
         type: "string",
         enum: ["summary", "json"],
         description:
-          "Output format: 'summary' (default) for readable text, 'json' for the raw ScanResult.",
+          "Choose summary (default) for readable text or json for a full report with finding fingerprints.",
       },
     },
     required: ["path"],
@@ -254,9 +269,9 @@ const scanPathTool: ToolDefinition = {
 
 const inventoryCryptoTool: ToolDefinition = {
   name: "inventory_crypto",
+  ...readOnlyTool("Inventory cryptographic assets"),
   description:
-    "Produce a post-quantum readiness inventory for a path: a 0-100 readiness " +
-    "score plus counts of cryptographic findings by algorithm, category, and severity.",
+    "Read a local path and return a readiness summary and JSON inventory, including algorithms with no associated findings.",
   inputSchema: {
     type: "object",
     properties: {
@@ -311,21 +326,20 @@ const inventoryCryptoTool: ToolDefinition = {
 
 const explainFindingTool: ToolDefinition = {
   name: "explain_finding",
+  ...readOnlyTool("Explain a cryptographic finding"),
   description:
-    "Explain a quantakrypto finding and its post-quantum remediation. Provide a " +
-    "ruleId (e.g. 'forge-rsa-keygen', 'elliptic-ec', 'node-rsa', 'pem-ec-private-key') " +
-    "and/or an algorithm (e.g. 'RSA', 'ECDSA'). The ruleId is resolved against the " +
-    "core detector set, so library and config rules explain correctly.",
+    "Look up a detector rule, an algorithm, or both to explain the finding and recommend a post-quantum migration.",
   inputSchema: {
     type: "object",
     properties: {
       ruleId: {
         type: "string",
-        description: "The finding's rule id, matching a detector id prefix.",
+        description: "Rule ID from a finding, such as forge-rsa-keygen or elliptic-ec.",
       },
       algorithm: {
         type: "string",
-        description: "The classical algorithm family involved (e.g. RSA, ECDH, ECDSA).",
+        description:
+          "Explicit algorithm family such as RSA or ECDH. Overrides the family inferred from the rule ID.",
       },
     },
     additionalProperties: false,
@@ -399,10 +413,9 @@ const explainFindingTool: ToolDefinition = {
 
 const suggestHybridTool: ToolDefinition = {
   name: "suggest_hybrid",
+  ...readOnlyTool("Recommend a hybrid migration"),
   description:
-    "Recommend a post-quantum / hybrid migration. Provide an 'algorithm' " +
-    "(e.g. RSA, ECDH, ECDSA) or free-text 'context' describing the usage. " +
-    "Set 'tier' to 'category-5' for CNSA 2.0 / national-security systems.",
+    "Recommend a post-quantum or hybrid replacement for an algorithm or a description of its use. Select a security tier when required.",
   inputSchema: {
     type: "object",
     properties: {
@@ -419,8 +432,7 @@ const suggestHybridTool: ToolDefinition = {
         type: "string",
         enum: ["category-3", "category-5"],
         description:
-          "Security tier: 'category-3' (default, commercial — ML-KEM-768 / ML-DSA-65) or " +
-          "'category-5' (CNSA 2.0 / NSS, long-lived secrets — ML-KEM-1024 / ML-DSA-87).",
+          "Select category-3 (default, ML-KEM-768 or ML-DSA-65) or category-5 (ML-KEM-1024 or ML-DSA-87).",
       },
     },
     additionalProperties: false,
@@ -499,7 +511,9 @@ function staticHybridAdvice(algorithm: AlgorithmFamily): string[] {
 
 const listRulesTool: ToolDefinition = {
   name: "list_rules",
-  description: "List the quantakrypto detector catalog: every detector id and what it looks for.",
+  ...readOnlyTool("List detection rules"),
+  description:
+    "List the built-in detectors with their identifiers and the cryptographic uses they recognize.",
   inputSchema: {
     type: "object",
     properties: {},
@@ -529,10 +543,9 @@ const listRulesTool: ToolDefinition = {
 
 const generateCbomTool: ToolDefinition = {
   name: "generate_cbom",
+  ...readOnlyTool("Generate a cryptographic bill of materials"),
   description:
-    "Scan a path and emit a CycloneDX 1.6 Cryptographic Bill of Materials (CBOM) " +
-    "of the classical cryptographic assets found, for compliance / supply-chain " +
-    "tooling. Reads the filesystem, so it is gated like scan_path over HTTP.",
+    "Read a local path and return a CycloneDX 1.6 CBOM as JSON, with source locations for observed cryptographic assets. No file is written.",
   inputSchema: {
     type: "object",
     properties: {
@@ -620,11 +633,9 @@ const FIX_EXAMPLES: Partial<
 
 const planMigrationTool: ToolDefinition = {
   name: "plan_migration",
+  ...readOnlyTool("Plan a post-quantum migration"),
   description:
-    "Scan a path and return a deterministic, prioritized post-quantum migration " +
-    "plan: findings grouped by algorithm, ordered harvest-now-decrypt-later first, " +
-    "each with its PQC target and the readiness-score impact. Reads the filesystem, " +
-    "so it is gated like scan_path over HTTP.",
+    "Read a local path and group findings by algorithm, prioritizing harvest-now-decrypt-later exposure. Return migration targets and affected locations.",
   inputSchema: {
     type: "object",
     properties: {
@@ -785,10 +796,9 @@ async function buildMigrationPlan(
 
 const getFixExamplesTool: ToolDefinition = {
   name: "get_fix_examples",
+  ...readOnlyTool("Show migration examples"),
   description:
-    "Return before/after code examples for migrating a classical algorithm to a " +
-    "post-quantum / hybrid replacement. Provide an 'algorithm' (RSA, ECDH, ECDSA, …) " +
-    "or a 'ruleId' from a finding.",
+    "Look up before-and-after code by algorithm or rule ID. Return a recommendation if no example is available.",
   inputSchema: {
     type: "object",
     properties: {
@@ -851,10 +861,9 @@ const getFixExamplesTool: ToolDefinition = {
 
 const verifyFixTool: ToolDefinition = {
   name: "verify_fix",
+  ...readOnlyTool("Check a code change"),
   description:
-    "Run the quantakrypto detectors over a code snippet (NOT the filesystem) and " +
-    "report any classical crypto that remains. Use this to confirm an edit actually " +
-    "removed the quantum-vulnerable usage. Provide 'code' plus a 'language' or 'filename'.",
+    "Scan supplied code for remaining cryptographic findings without reading files. Include the language or filename to select the detectors.",
   inputSchema: {
     type: "object",
     properties: {
@@ -866,7 +875,7 @@ const verifyFixTool: ToolDefinition = {
       filename: {
         type: "string",
         description:
-          "Optional filename; its extension selects the detectors (overrides 'language').",
+          "A filename such as app.ts. Its extension overrides language. The file is never opened.",
       },
     },
     required: ["code"],
@@ -917,9 +926,9 @@ const verifyFixTool: ToolDefinition = {
 
 const checkDependencyTool: ToolDefinition = {
   name: "check_dependency",
+  ...readOnlyTool("Check a dependency"),
   description:
-    "Check whether a package is in quantakrypto's known quantum-vulnerable dependency " +
-    "database (the classical crypto it exposes). Provide 'name' and optional 'ecosystem' (default npm).",
+    "Look up a package in the offline catalog of dependencies that expose classical cryptography. An absent entry leaves its safety unknown.",
   inputSchema: {
     type: "object",
     properties: {
@@ -927,7 +936,10 @@ const checkDependencyTool: ToolDefinition = {
         type: "string",
         description: "Package name to look up (e.g. 'node-forge', 'jsonwebtoken').",
       },
-      ecosystem: { type: "string", description: "Package ecosystem. Default: npm." },
+      ecosystem: {
+        type: "string",
+        description: "Package ecosystem such as npm (default), pypi, cargo or go.",
+      },
     },
     required: ["name"],
     additionalProperties: false,
@@ -982,24 +994,27 @@ const checkDependencyTool: ToolDefinition = {
  */
 const FINDING_ITEM_SCHEMA = {
   type: "object",
-  description: "A single finding from `scan_path --format json`.",
+  description: "One finding from a qScan or scan_path JSON report.",
   properties: {
     ruleId: { type: "string", description: 'Stable rule id, e.g. "rsa-keygen".' },
-    title: { type: "string" },
-    category: { type: "string" },
+    title: { type: "string", description: "Short title from the matching rule." },
+    category: {
+      type: "string",
+      description: "Finding category such as signature, tls or dependency.",
+    },
     severity: { type: "string", description: "critical | high | medium | low | info." },
-    confidence: { type: "string" },
+    confidence: { type: "string", description: "Detector confidence (high, medium or low)." },
     algorithm: { type: "string", description: "Classical algorithm family, when applicable." },
     hndl: { type: "boolean", description: "Exposed to harvest-now-decrypt-later." },
-    message: { type: "string" },
-    remediation: { type: "string" },
+    message: { type: "string", description: "Explanation supplied by the detector." },
+    remediation: { type: "string", description: "Suggested migration or corrective action." },
     cwe: { type: "string", description: 'e.g. "CWE-327".' },
     location: {
       type: "object",
-      description: "Where the finding is.",
+      description: "Source location in the scanned project.",
       properties: {
-        file: { type: "string" },
-        line: { type: "number" },
+        file: { type: "string", description: "File path relative to the scan root." },
+        line: { type: "number", description: "First matching line, starting at 1." },
       },
       required: ["file"],
     },
@@ -1018,23 +1033,37 @@ const VERDICT_ITEM_SCHEMA = {
     },
     exposureScore: {
       type: "number",
-      description: "Real-world exposure (higher = more exposed).",
+      minimum: 0,
+      maximum: 100,
+      description: "Exposure estimate from 0 to 100. Higher scores rank first.",
     },
-    priority: { type: "string", enum: ["now", "soon", "later"] },
-    rationale: { type: "string", description: "Why this exposure score / priority." },
+    priority: {
+      type: "string",
+      enum: ["now", "soon", "later"],
+      description: "Recommended timing for remediation.",
+    },
+    rationale: { type: "string", description: "Evidence supporting the score and priority." },
   },
   required: ["fingerprint", "exposureScore", "priority", "rationale"],
 };
 
 const compareScansTool: ToolDefinition = {
   name: "compare_scans",
+  ...readOnlyTool("Compare scan reports"),
   description:
-    "Compare two complete qScan or scan_path JSON reports offline. Returns occurrence, severity, coverage and inventory changes without snippets.",
+    "Compare two complete JSON reports offline and return changes in findings, severity, coverage and inventory without source snippets.",
   inputSchema: {
     type: "object",
     properties: {
-      before: { type: "object", description: "Earlier qScan JSON report." },
-      after: { type: "object", description: "Later qScan JSON report." },
+      before: {
+        type: "object",
+        description:
+          "Complete earlier qScan or scan_path JSON report, including findings and inventory.",
+      },
+      after: {
+        type: "object",
+        description: "Complete later qScan or scan_path JSON report, ideally with the same scope.",
+      },
     },
     required: ["before", "after"],
     additionalProperties: false,
@@ -1056,10 +1085,9 @@ const compareScansTool: ToolDefinition = {
 
 const scoreDeltaTool: ToolDefinition = {
   name: "score_delta",
+  ...readOnlyTool("Compare readiness scores"),
   description:
-    "Compute the readiness-score and HNDL change between two finding sets (e.g. before " +
-    "and after a migration). Pass 'before' and 'after' as arrays of findings from " +
-    "scan_path --format json.",
+    "Compare two arrays of findings and report changes in readiness score, finding count and harvest-now-decrypt-later exposure.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1154,12 +1182,9 @@ function areFindings(arr: readonly unknown[]): arr is Finding[] {
 
 const triageFindingsTool: ToolDefinition = {
   name: "triage_findings",
+  ...readOnlyTool("Prepare findings for triage"),
   description:
-    "Produce a deterministic triage REQUEST bundle (rubric + verdict schema + " +
-    "per-finding metadata) for YOU (the host agent) to reason over. This tool does " +
-    "NOT call any model and needs no API key. Assess each finding's real-world " +
-    "exposure, then call apply_triage with your verdicts. Pass 'findings' as an " +
-    "array from scan_path --format json.",
+    "Generate a triage rubric, verdict schema and finding fingerprints offline. Review exposure and pass the resulting verdicts to apply_triage.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1232,10 +1257,9 @@ function parseVerdict(
 
 const applyTriageTool: ToolDefinition = {
   name: "apply_triage",
+  ...readOnlyTool("Rank findings by exposure"),
   description:
-    "Deterministically attach your triage verdicts to their findings and re-sort by " +
-    "exposure (highest first). Never suppresses. Pass the same 'findings' array you " +
-    "triaged plus a 'verdicts' array of { fingerprint, exposureScore, priority, rationale }.",
+    "Match verdicts to findings by fingerprint and return all findings ordered by exposure. No findings are suppressed or stored.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1304,13 +1328,9 @@ const applyTriageTool: ToolDefinition = {
 
 const remediateFindingsTool: ToolDefinition = {
   name: "remediate_findings",
+  ...readOnlyTool("Prepare remediation guidance"),
   description:
-    "Produce a deterministic remediation REQUEST bundle (rubric + fix schema + " +
-    "per-finding metadata + fingerprints) for YOU (the host agent) to fix. This " +
-    "tool calls no model and needs no key. For each finding, propose the corrected " +
-    "FULL file content, then VERIFY with verify_fix and keep only fixes that clear " +
-    "the finding. Never touch files with secrets; never auto-merge. Pass 'findings' " +
-    "from scan_path --format json.",
+    "Generate fix instructions and a patch schema from findings offline. Avoid files containing secrets. Verify proposed edits before review and never auto-merge.",
   inputSchema: {
     type: "object",
     properties: {
@@ -1353,20 +1373,15 @@ const remediateFindingsTool: ToolDefinition = {
 
 const applyVerifiedPatchTool: ToolDefinition = {
   name: "apply_verified_patch",
+  ...readOnlyTool("Verify a proposed patch"),
   description:
-    "Deterministically VERIFY a proposed fix before writing it — runs the same " +
-    "patch-policy + verify_fix + blast-radius gates as `qremediate` (offline, no " +
-    "key, no network). Give the finding, the file's current content, and your " +
-    "proposed FULL corrected content; returns approved:true only if the patch is " +
-    "in-policy, clears the finding, adds no new finding, introduces no network/exec " +
-    "sink, and is bounded in size. This does NOT write the file — you write it, " +
-    "only when approved, and never auto-merge.",
+    "Evaluate a full-file edit in memory against the finding, patch policy and size limits. Return an approval decision without writing the file. Review approved changes and never auto-merge.",
   inputSchema: {
     type: "object",
     properties: {
       finding: {
-        type: "object",
-        description: "The scan finding being fixed (needs a string ruleId and location.file).",
+        ...FINDING_ITEM_SCHEMA,
+        description: "Finding to fix. Include the original rule ID and source location.",
       },
       originalContent: { type: "string", description: "The file's current full content." },
       newContent: { type: "string", description: "Your proposed full corrected file content." },
@@ -1462,21 +1477,19 @@ function formatProbeResult(run: import("@quantakrypto/qprobe").RunResult): ToolR
  */
 const probeEndpointTool: ToolDefinition = {
   name: "probe_endpoint",
+  ...readOnlyTool("Check an authorized TLS or SSH endpoint", {
+    openWorldHint: true,
+    idempotentHint: false,
+  }),
   description:
-    "Actively probe ONE live TLS/SSH endpoint YOU OWN for post-quantum readiness " +
-    "(PQC-hybrid key exchange X25519MLKEM768, classical certificate posture). REQUIRES " +
-    "an ownership attestation: set i_own_this=true to confirm you are authorized to test " +
-    "the target. Refuses CIDR ranges / wildcards / lists — one host at a time. Performs " +
-    "only a benign, unauthenticated handshake and never modifies the endpoint. NOTE: this " +
-    "is the ONLY quantakrypto MCP tool that opens a network connection; the server is " +
-    "otherwise offline. Over HTTP it is disabled unless the operator sets " +
-    "QUANTAKRYPTO_MCP_ALLOW_NETWORK=1.",
+    "Check post-quantum readiness with unauthenticated handshakes to one authorized endpoint. Requires explicit ownership confirmation. Each call opens network connections. Disabled by default over HTTP.",
   inputSchema: {
     type: "object",
     properties: {
       target: {
         type: "string",
-        description: "A single host or host:port you own (no ranges/CIDRs/wildcards).",
+        description:
+          "One authorized hostname or host:port. Ranges, lists and wildcards are refused.",
       },
       mode: {
         type: "string",
@@ -1486,7 +1499,7 @@ const probeEndpointTool: ToolDefinition = {
       i_own_this: {
         type: "boolean",
         description:
-          "Attestation that you are authorized to probe this endpoint. Must be true; the probe is refused otherwise.",
+          "Set true only after confirming ownership or explicit permission to test the endpoint.",
       },
       timeout_ms: { type: "number", description: "Per-connection timeout in ms (default 8000)." },
     },

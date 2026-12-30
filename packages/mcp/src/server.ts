@@ -39,6 +39,7 @@ import { RESOURCES, PROMPTS, readResource, getPrompt } from "./resources.js";
 export interface ServerInfo {
   name: string;
   version: string;
+  websiteUrl?: string;
 }
 
 export interface McpServerOptions {
@@ -76,7 +77,13 @@ export class McpServer {
   /** The public descriptors of all registered tools (sorted by name). */
   listTools(): ToolDescriptor[] {
     return [...this.tools.values()]
-      .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
+      .map(({ name, title, description, inputSchema, annotations }) => ({
+        name,
+        ...(title !== undefined && { title }),
+        description,
+        inputSchema,
+        ...(annotations && { annotations: { ...annotations } }),
+      }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
@@ -202,7 +209,11 @@ export class McpServer {
         resources: { listChanged: false },
         prompts: { listChanged: false },
       },
-      serverInfo: { name: this.info.name, version: this.info.version },
+      serverInfo: {
+        name: this.info.name,
+        version: this.info.version,
+        ...(this.info.websiteUrl && { websiteUrl: this.info.websiteUrl }),
+      },
     };
     if (this.instructions) result.instructions = this.instructions;
     return result;

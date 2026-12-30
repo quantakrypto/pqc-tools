@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 
 import { createQuantakryptoServer, SERVER_NAME } from "../src/index.js";
 import { MCP_PROTOCOL_VERSION, ErrorCode } from "../src/protocol.js";
-import type { JsonRpcSuccess, JsonRpcFailure } from "../src/protocol.js";
+import type { JsonRpcSuccess, JsonRpcFailure, ToolDescriptor } from "../src/protocol.js";
 
 /** Assert a response is a success and return it narrowed. */
 function expectSuccess(res: unknown): JsonRpcSuccess {
@@ -61,13 +61,23 @@ test("ping responds with an empty result", async () => {
   assert.deepEqual(res.result, {});
 });
 
-test("tools/list returns every tool with a valid object inputSchema", async () => {
+function checkParameters(schema: unknown, path: string): void {
+  assert.ok(schema && typeof schema === "object", path);
+  const { properties, items } = schema as { properties?: Record<string, unknown>; items?: unknown };
+  for (const [key, value] of Object.entries(properties ?? {})) {
+    const field = `${path}.${key}`;
+    const description = (value as { description?: string }).description;
+    assert.ok(description?.trim(), `${field} needs a description`);
+    checkParameters(value, field);
+  }
+  if (items) checkParameters(items, `${path}[]`);
+}
+
+test("tools/list describes the parameters and effects of every built-in tool", async () => {
   const server = createQuantakryptoServer();
   const res = expectSuccess(await server.handle({ jsonrpc: "2.0", id: 2, method: "tools/list" }));
 
-  const { tools } = res.result as {
-    tools: Array<{ name: string; description: string; inputSchema: { type: string } }>;
-  };
+  const { tools } = res.result as { tools: ToolDescriptor[] };
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
     "apply_triage",
@@ -90,10 +100,45 @@ test("tools/list returns every tool with a valid object inputSchema", async () =
   ]);
 
   for (const t of tools) {
-    assert.equal(typeof t.name, "string");
-    assert.ok(t.description.length > 0, `${t.name} should have a description`);
-    assert.equal(t.inputSchema.type, "object", `${t.name} inputSchema.type should be object`);
+    assert.match(t.name, /^[a-zA-Z0-9_-]{1,64}$/);
+    assert.ok(t.title?.trim() && t.title !== t.name, t.name);
+    assert.ok(t.description.trim(), t.name);
+    assert.equal(t.inputSchema.type, "object", t.name);
+    checkParameters(t.inputSchema, t.name);
+    const network = t.name === "probe_endpoint";
+    assert.deepEqual(
+      t.annotations,
+      {
+        title: t.title,
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: !network,
+        openWorldHint: network,
+      },
+      t.name,
+    );
   }
+});
+
+test("custom tools keep their own hints and never expose handler internals or inherit built-in hints", () => {
+  const plain = {
+    name: "custom",
+    description: "Custom tool",
+    inputSchema: { type: "object" as const },
+  };
+  const annotated = {
+    ...plain,
+    name: "write",
+    title: "Save a change",
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  };
+  const tools = [plain, annotated].map((tool) => ({
+    ...tool,
+    privateData: "internal",
+    handler: () => ({ content: [] }),
+  }));
+  const server = createQuantakryptoServer({ tools });
+  assert.deepEqual(server.listTools(), [plain, annotated]);
 });
 
 test("unknown method yields JSON-RPC error -32601", async () => {
